@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import ctypes
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -45,10 +47,14 @@ def load_json(path: Path, default):
         return default
 
 
-def save_json(path: Path, data) -> None:
+def save_json(path: Path, data, pretty: bool = True) -> None:
     ensure_dirs()
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if pretty:
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+    else:
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -278,7 +284,25 @@ def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[S
         except TypeError:
             continue
     if use_cache:
-        save_json(CACHE_PATH, fresh)
+        save_json(CACHE_PATH, fresh, pretty=False)
+    result.sort(key=lambda s: s.updated, reverse=True)
+    return result
+
+
+def load_cached_sessions() -> list[Session]:
+    """Fast startup view from the last scan; a background scan replaces it."""
+    cache = load_json(CACHE_PATH, {})
+    if not isinstance(cache, dict):
+        return []
+    result: list[Session] = []
+    for record in cache.values():
+        data = record.get("data") if isinstance(record, dict) else None
+        if not isinstance(data, dict):
+            continue
+        try:
+            result.append(Session(**data))
+        except TypeError:
+            continue
     result.sort(key=lambda s: s.updated, reverse=True)
     return result
 
@@ -412,13 +436,16 @@ def workspace_color(name: str) -> str:
     return TAB_COLORS[total % len(TAB_COLORS)]
 
 
-def build_pi_command(session_path: str | None = None) -> str:
+def build_pi_command(session_path: str | None = None, name: str | None = None) -> str:
+    parts = ["pi"]
+    if name:
+        parts += ["--name", ps_quote(name)]
     if session_path:
-        return f"pi --session {ps_quote(session_path)}"
-    return "pi"
+        parts += ["--session", ps_quote(session_path)]
+    return " ".join(parts)
 
 
-def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab") -> list[str]:
+def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab", name: str | None = None) -> list[str]:
     wt = wt_path()
     if not wt:
         raise RuntimeError("找不到 Windows Terminal（wt.exe）")
@@ -436,16 +463,16 @@ def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab") -> 
         "-NoLogo",
         "-NoExit",
         "-Command",
-        build_pi_command(session_path),
+        build_pi_command(session_path, name),
     ]
     return args
 
 
-def launch(workdir: str, session_path: str | None = None, mode: str = "tab") -> int:
+def launch(workdir: str, session_path: str | None = None, mode: str = "tab", name: str | None = None) -> int:
     path = Path(workdir)
     if not path.exists():
         raise FileNotFoundError(f"工作区不存在：{workdir}")
-    args = build_wt_args(str(path), session_path, mode)
+    args = build_wt_args(str(path), session_path, mode, name)
     proc = subprocess.Popen(
         args,
         cwd=str(path),
@@ -494,6 +521,31 @@ def create_workspace_shortcut(workspace: Workspace, icon: str | None) -> Path:
         "pwsh.exe -NoLogo -NoExit -Command pi"
     )
     return create_shortcut(wt, args, workspace.path, f"Pi - {workspace.name}", icon)
+
+
+class _SHFILEOPSTRUCTW(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("wFunc", wintypes.UINT),
+        ("pFrom", wintypes.LPCWSTR),
+        ("pTo", wintypes.LPCWSTR),
+        ("fFlags", ctypes.c_ushort),
+        ("fAnyOperationsAborted", wintypes.BOOL),
+        ("hNameMappings", ctypes.c_void_p),
+        ("lpszProgressTitle", wintypes.LPCWSTR),
+    ]
+
+
+def recycle_file(path: Path) -> None:
+    """Move a file to the Recycle Bin instead of deleting it permanently."""
+    source = str(Path(path).resolve()) + "\0\0"
+    flags = 0x40 | 0x10 | 0x04 | 0x400  # ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
+    op = _SHFILEOPSTRUCTW(None, 3, source, None, flags, False, None, None)
+    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if result != 0:
+        raise OSError(f"SHFileOperation 失败：{result}")
+    if Path(path).exists():
+        raise OSError("文件仍在原位置，删除未完成")
 
 
 def create_launcher_shortcut(app_path: Path, icon: str | None) -> Path:

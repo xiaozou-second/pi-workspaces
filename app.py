@@ -26,22 +26,24 @@ import customtkinter as ctk
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
 
-BG = "#16121d"
-PANEL = "#1c1627"
-CARD = "#221a30"
-CARD_HOVER = "#2b223d"
-SELECTED = "#2c2039"
-BORDER = "#362c4a"
-TEXT = "#f3edff"
-MUTED = "#b9b1cc"
-DIM = "#8f88a6"
-ACCENT = "#ff8fc7"
-ACCENT_HOVER = "#ffa8d4"
-ACCENT_DARK = "#1a1220"
-MINT = "#7ee2b8"
-ROSE = "#ff7a90"
-FONT = "Microsoft YaHei UI"
-FONT_TITLE = "Segoe UI Variable Display"
+from rows import RowsMixin
+from theme import (
+    ACCENT,
+    ACCENT_DARK,
+    ACCENT_HOVER,
+    BG,
+    BORDER,
+    CARD,
+    CARD_HOVER,
+    DIM,
+    FONT,
+    FONT_TITLE,
+    MUTED,
+    PANEL,
+    ROSE,
+    TEXT,
+)
+
 ICON = Path(__file__).resolve().parent / "assets" / "pi.ico"
 ERROR_LOG = core.STATE_DIR / "error.log"
 
@@ -49,19 +51,7 @@ ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("dark-blue")
 
 
-def bind_click(widget, command, double=None, right=None):
-    widget.bind("<Button-1>", lambda _e: command())
-    if double:
-        widget.bind("<Double-Button-1>", lambda _e: double())
-    if right:
-        widget.bind("<Button-3>", lambda e: right(e))
-    try:
-        widget.configure(cursor="hand2")
-    except Exception:
-        pass
-
-
-class PiWorkspaces(ctk.CTk):
+class PiWorkspaces(RowsMixin, ctk.CTk):
     def __init__(self) -> None:
         super().__init__(fg_color=BG)
         self.title(core.APP_NAME)
@@ -88,9 +78,20 @@ class PiWorkspaces(ctk.CTk):
         self.scanning = False
         self._flash_id = 0
         self._stats_running = False
+        self._session_cards: dict[str, tk.Frame] = {}
+        self._cards_ws: str | None = None
+        self._empty_label: tk.Label | None = None
+        self._search_after: str | None = None
+        self._last_scan = 0.0
 
         self._fonts()
         self._build()
+        self.bind("<Control-f>", self._focus_search)
+        self.bind("<Control-r>", lambda _e: self._scan())
+        self.bind("<F5>", lambda _e: self._scan())
+        self.bind("<Control-n>", lambda _e: self._new_chat_selected())
+        self.bind("<Escape>", self._escape)
+        self.after(20, self._prime_cache)
         self.after(50, self._set_dark_titlebar)
         self.after(80, self._scan)
         self.after(120, self._poll_queue)
@@ -309,7 +310,8 @@ class PiWorkspaces(ctk.CTk):
             font=self.f_body,
         )
         self.search.grid(row=2, column=0, sticky="ew", padx=22, pady=(13, 0))
-        self.search.bind("<KeyRelease>", lambda _e: self._render_sessions())
+        self.search.bind("<KeyRelease>", self._schedule_filter)
+        self.search.bind("<Escape>", self._escape)
 
         self.session_scroll = ctk.CTkScrollableFrame(
             self.main_content,
@@ -378,6 +380,28 @@ class PiWorkspaces(ctk.CTk):
 
     # ------------------------------------------------------------------- data
 
+    def _prime_cache(self) -> None:
+        if self.workspaces:
+            return
+        sessions = core.load_cached_sessions()
+        if not sessions:
+            return
+        state = core.load_state()
+        workspaces, added = core.discover_workspaces(state, sessions)
+        if added:
+            core.save_state(state)
+        self.ui_state = state
+        self.sessions = sessions
+        self.workspaces = workspaces
+        self.by_key = {ws.key: ws for ws in workspaces}
+        if self.selected_key not in self.by_key:
+            self.selected_key = state.get("lastSelected") or (
+                self.workspaces[0].key if self.workspaces else None
+            )
+        self._cards_ws = None
+        self._render_all()
+        self._set_status(f"缓存 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话，正在刷新…")
+
     def _scan(self) -> None:
         if self.scanning:
             return
@@ -415,6 +439,8 @@ class PiWorkspaces(ctk.CTk):
             self.sessions = item["sessions"]
             self.workspaces = item["workspaces"]
             self.by_key = {ws.key: ws for ws in self.workspaces}
+            self._cards_ws = None
+            self._last_scan = time.time()
             if self.selected_key not in self.by_key:
                 self.selected_key = self.ui_state.get("lastSelected") or (
                     self.workspaces[0].key if self.workspaces else None
@@ -505,193 +531,6 @@ class PiWorkspaces(ctk.CTk):
         self._render_workspaces()
         self._render_main()
 
-    def _render_workspaces(self) -> None:
-        self.ws_count.configure(text=str(len(self.workspaces)))
-        for child in self.ws_scroll.winfo_children():
-            child.destroy()
-        if not self.workspaces:
-            ctk.CTkLabel(
-                self.ws_scroll, text="还没有工作区", font=self.f_body, text_color=DIM
-            ).pack(pady=22)
-            return
-        for ws in self.workspaces:
-            self._workspace_row(ws)
-
-    def _workspace_row(self, ws: core.Workspace) -> None:
-        selected = ws.key == self.selected_key
-        fill = SELECTED if selected else CARD
-        hover = CARD_HOVER
-        row = ctk.CTkFrame(
-            self.ws_scroll,
-            fg_color=fill,
-            corner_radius=12,
-            border_width=1,
-            border_color=ACCENT if selected else BORDER,
-        )
-        row.pack(fill="x", padx=3, pady=4)
-        if selected:
-            bar = ctk.CTkFrame(row, width=3, fg_color=ACCENT, corner_radius=2)
-            bar.place(x=0, rely=0.18, relheight=0.64)
-
-        inner = ctk.CTkFrame(row, fg_color="transparent")
-        inner.pack(fill="x", padx=12, pady=9)
-        top = ctk.CTkFrame(inner, fg_color="transparent")
-        top.pack(fill="x")
-        top.grid_columnconfigure(0, weight=1)
-
-        display_name = ws.name if len(ws.name) <= 26 else ws.name[:25] + "…"
-        label = ("★ " if ws.pinned else "") + display_name
-        name = ctk.CTkLabel(
-            top, text=label, font=self.f_h2, text_color=TEXT if selected else "#e7dff8", anchor="w"
-        )
-        name.grid(row=0, column=0, sticky="w")
-        count = ctk.CTkLabel(
-            top,
-            text=f"{len(ws.sessions)} 会话",
-            font=self.f_tiny,
-            text_color=MUTED if selected else DIM,
-            anchor="e",
-        )
-        count.grid(row=0, column=1, sticky="e")
-
-        path_text = core.short_path(ws.path, 46)
-        if not ws.exists:
-            path_text = "⚠ " + path_text
-        path = ctk.CTkLabel(
-            inner,
-            text=path_text,
-            font=self.f_tiny,
-            text_color=ROSE if not ws.exists else DIM,
-            anchor="w",
-        )
-        path.pack(fill="x", pady=(3, 0))
-
-        click = lambda: self._select(ws.key)  # noqa: E731
-        double = lambda: self._new_chat(ws.key)  # noqa: E731
-        menu = lambda e: self._workspace_menu(e, ws.key)  # noqa: E731
-        for widget in (row, inner, top, name, count, path):
-            bind_click(widget, click, double, menu)
-
-        def enter(_event):
-            if not selected:
-                row.configure(fg_color=hover)
-
-        def leave(_event):
-            if not selected:
-                row.configure(fg_color=fill)
-
-        row.bind("<Enter>", enter)
-        row.bind("<Leave>", leave)
-
-    def _render_main(self) -> None:
-        ws = self._selected()
-        if ws is None:
-            self.main_content.grid_remove()
-            self.main_empty.grid()
-            return
-        self.main_empty.grid_remove()
-        self.main_content.grid()
-        self.main_title.configure(text=ws.name)
-        self.main_path.configure(text=core.short_path(ws.path, 80))
-        meta = f"{len(ws.sessions)} 个对话 · 最近 {core.pretty_time(ws.last_used)}"
-        if not ws.exists:
-            meta += " · 路径不存在"
-        self.main_meta.configure(text=meta, text_color=ROSE if not ws.exists else MUTED)
-        self.btn_new.configure(state="normal" if ws.exists else "disabled")
-        self.btn_resume.configure(
-            state="normal" if ws.exists and ws.sessions else "disabled"
-        )
-        self.btn_folder.configure(state="normal" if ws.exists else "disabled")
-        self.btn_shortcut.configure(state="normal" if ws.exists else "disabled")
-        self.search.configure(state="normal")
-        self._render_sessions()
-
-    def _clear_search(self) -> None:
-        try:
-            self.search.delete(0, "end")
-            self.search._activate_placeholder()
-        except Exception:
-            pass
-
-    def _render_sessions(self) -> None:
-        for child in self.session_scroll.winfo_children():
-            child.destroy()
-        ws = self._selected()
-        if ws is None:
-            return
-        query = self.search.get().strip().lower()
-        rows = ws.sessions
-        if query:
-            rows = [
-                s
-                for s in rows
-                if query in s.title.lower()
-                or query in (s.name or "").lower()
-                or query in (s.model or "").lower()
-            ]
-        if not rows:
-            text = "没有匹配的对话" if query else "还没有对话，点「新建对话」开始。"
-            ctk.CTkLabel(
-                self.session_scroll, text=text, font=self.f_body, text_color=DIM
-            ).pack(pady=28)
-            return
-        for session in rows:
-            self._session_row(session)
-
-    def _session_row(self, session: core.Session) -> None:
-        card = ctk.CTkFrame(
-            self.session_scroll, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER
-        )
-        card.pack(fill="x", padx=3, pady=4)
-        card.grid_columnconfigure(1, weight=1)
-
-        badge = ctk.CTkLabel(
-            card,
-            text="π",
-            width=34,
-            height=34,
-            corner_radius=10,
-            fg_color="#2d2340",
-            text_color=ACCENT,
-            font=self.f_h2,
-        )
-        badge.grid(row=0, column=0, rowspan=2, padx=(12, 11), pady=11)
-
-        title_text = session.title
-        if len(title_text) > 72:
-            title_text = title_text[:71] + "…"
-        title = ctk.CTkLabel(
-            card, text=title_text, font=self.f_h2, text_color=TEXT, anchor="w", justify="left"
-        )
-        title.grid(row=0, column=1, sticky="ew", pady=(11, 0))
-        meta = f"{core.pretty_date(session.updated)} · {session.messages} 条 · {session.model or '—'}"
-        sub = ctk.CTkLabel(card, text=meta, font=self.f_tiny, text_color=DIM, anchor="w")
-        sub.grid(row=1, column=1, sticky="ew", pady=(2, 11))
-
-        open_btn = ctk.CTkButton(
-            card,
-            text="打开",
-            width=60,
-            height=30,
-            corner_radius=8,
-            font=self.f_small,
-            fg_color="transparent",
-            hover_color=CARD_HOVER,
-            text_color=ACCENT,
-            border_width=1,
-            border_color="#6b4460",
-            command=lambda s=session: self._open_session(s),
-        )
-        open_btn.grid(row=0, column=2, rowspan=2, padx=11)
-
-        for widget in (card, badge, title, sub):
-            bind_click(
-                widget,
-                lambda s=session: self._open_session(s),
-                lambda s=session: self._open_session(s),
-                lambda e, s=session: self._session_menu(e, s),
-            )
-
     # ------------------------------------------------------------------ menus
 
     def _workspace_menu(self, event, key: str) -> None:
@@ -710,6 +549,7 @@ class PiWorkspaces(ctk.CTk):
             font=(FONT, 10),
         )
         menu.add_command(label="新建对话", command=lambda: self._new_chat(key))
+        menu.add_command(label="新建命名对话…", command=lambda: self._new_named_chat(key))
         menu.add_command(
             label="继续最近",
             command=lambda: self._open_session(ws.sessions[0]) if ws.sessions else None,
@@ -748,6 +588,9 @@ class PiWorkspaces(ctk.CTk):
         menu.add_command(label="打开", command=lambda: self._open_session(session))
         menu.add_command(label="在资源管理器中显示", command=lambda: self._reveal_session(session))
         menu.add_command(label="复制会话路径", command=lambda: self._copy_session_path(session))
+        menu.add_command(label="复制会话 ID", command=lambda: self._copy_session_id(session))
+        menu.add_separator()
+        menu.add_command(label="删除会话（回收站）", command=lambda: self._delete_session(session))
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -866,11 +709,11 @@ class PiWorkspaces(ctk.CTk):
         if ws:
             self._new_chat(ws.key)
 
-    def _new_chat(self, key: str) -> None:
+    def _new_chat(self, key: str, name: str | None = None) -> None:
         ws = self.by_key.get(key)
         if not ws:
             return
-        self._launch(ws, None)
+        self._launch(ws, None, name)
 
     def _resume_selected(self) -> None:
         ws = self._selected()
@@ -885,21 +728,66 @@ class PiWorkspaces(ctk.CTk):
         if ws:
             self._launch(ws, session)
 
-    def _launch(self, ws: core.Workspace, session: core.Session | None) -> None:
+    def _launch(self, ws: core.Workspace, session: core.Session | None, name: str | None = None) -> None:
         if not ws.exists:
             messagebox.showerror("路径不存在", ws.path, parent=self)
             return
         try:
-            core.launch(ws.path, session.path if session else None, self.ui_state.get("openMode", "tab"))
+            core.launch(
+                ws.path,
+                session.path if session else None,
+                self.ui_state.get("openMode", "tab"),
+                name,
+            )
         except Exception as exc:
             messagebox.showerror("无法打开对话", str(exc), parent=self)
             return
+        now = time.time()
         item = self._state_ws(ws.key)
         if item is not None:
-            item["lastOpened"] = time.time()
-        self._rediscover()
-        self._select(ws.key)
+            item["lastOpened"] = now
+        ws.last_opened = now
+        core.save_state(self.ui_state)
+        self._render_main()
         self._flash(f"已打开「{ws.name}」")
+
+    def _new_named_chat(self, key: str) -> None:
+        ws = self.by_key.get(key)
+        if not ws:
+            return
+        dialog = ctk.CTkInputDialog(text="会话名称：", title="新建命名对话", font=self.f_body)
+        name = dialog.get_input()
+        if name and name.strip():
+            self._new_chat(key, name.strip())
+
+    def _delete_session(self, session: core.Session) -> None:
+        title = session.title if len(session.title) <= 40 else session.title[:39] + "…"
+        if not messagebox.askyesno(
+            "删除会话",
+            f"将「{title}」移到回收站？\n如果它正在另一个 pi 窗口运行，请先关闭。",
+            parent=self,
+        ):
+            return
+        try:
+            core.recycle_file(Path(session.path))
+        except Exception as exc:
+            messagebox.showerror("删除失败", str(exc), parent=self)
+            return
+        self.sessions = [s for s in self.sessions if s.path != session.path]
+        ws = self.by_key.get(session.key)
+        if ws:
+            ws.sessions = [s for s in ws.sessions if s.path != session.path]
+        card = self._session_cards.pop(session.path, None)
+        if card is not None:
+            card.destroy()
+        self._render_main()
+        self._render_workspaces()
+        self._flash("会话已移到回收站")
+
+    def _copy_session_id(self, session: core.Session) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(session.id or session.path)
+        self._flash("已复制会话 ID")
 
     def _reveal_session(self, session: core.Session) -> None:
         try:
