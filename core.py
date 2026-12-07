@@ -14,7 +14,7 @@ import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 APP_NAME = "Pi Workspaces"
@@ -25,6 +25,7 @@ STATE_DIR = LOCAL / "pi-workspaces"
 STATE_PATH = STATE_DIR / "state.json"
 CACHE_PATH = STATE_DIR / "sessions-cache.json"
 TAB_COLORS = ["#ff8fc7", "#7ee2b8", "#ffd479", "#7fd4ff", "#c9a7ff", "#ff9f7a"]
+_JSON_TEXT: dict[Path, str] = {}
 
 DEFAULT_STATE = {
     "workspaces": [],
@@ -42,20 +43,26 @@ def ensure_dirs() -> None:
 
 def load_json(path: Path, default):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        data = json.loads(text)
+        _JSON_TEXT[path] = text
+        return data
     except Exception:
         return default
 
 
 def save_json(path: Path, data, pretty: bool = True) -> None:
-    ensure_dirs()
-    tmp = path.with_suffix(path.suffix + ".tmp")
     if pretty:
         text = json.dumps(data, ensure_ascii=False, indent=2)
     else:
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if _JSON_TEXT.get(path) == text and path.exists():
+        return
+    ensure_dirs()
+    tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+    _JSON_TEXT[path] = text
 
 
 def load_state() -> dict:
@@ -118,6 +125,20 @@ def pretty_date(ts: float) -> str:
     if not ts:
         return "—"
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def pretty_when(ts: float) -> str:
+    if not ts:
+        return "—"
+    then = time.localtime(ts)
+    days = (date.today() - date.fromtimestamp(ts)).days
+    if days <= 0:
+        return time.strftime("今天 %H:%M", then)
+    if days == 1:
+        return time.strftime("昨天 %H:%M", then)
+    if days < 7:
+        return f"{days} 天前"
+    return time.strftime("%Y-%m-%d", then)
 
 
 def base_name(path: str) -> str:
@@ -283,7 +304,7 @@ def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[S
             result.append(Session(**data))
         except TypeError:
             continue
-    if use_cache:
+    if use_cache and fresh != cache:
         save_json(CACHE_PATH, fresh, pretty=False)
     result.sort(key=lambda s: s.updated, reverse=True)
     return result
@@ -556,7 +577,137 @@ def create_launcher_shortcut(app_path: Path, icon: str | None) -> Path:
     return create_shortcut(target, args, str(app_path.parent), "Pi Workspaces", icon)
 
 
-def pi_process_stats() -> tuple[int, float] | None:
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("PageFaultCount", wintypes.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
+    ]
+
+
+class _UNICODE_STRING(ctypes.Structure):
+    _fields_ = [
+        ("Length", wintypes.USHORT),
+        ("MaximumLength", wintypes.USHORT),
+        ("Buffer", ctypes.c_void_p),
+    ]
+
+
+_PROC_API = None
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TH32CS_SNAPPROCESS = 0x00000002
+
+
+def _process_api():
+    global _PROC_API
+    if _PROC_API is not None:
+        return _PROC_API
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX),
+        wintypes.DWORD,
+    ]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+    ]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    _PROC_API = (k32, psapi, ntdll)
+    return _PROC_API
+
+
+def _command_line(k32, ntdll, handle) -> str:
+    size = 8192
+    buf = ctypes.create_string_buffer(size)
+    needed = wintypes.ULONG()
+    if ntdll.NtQueryInformationProcess(handle, 60, buf, size, ctypes.byref(needed)) != 0:
+        return ""
+    if needed.value < ctypes.sizeof(_UNICODE_STRING) or needed.value > size:
+        return ""
+    text = _UNICODE_STRING.from_buffer_copy(buf)
+    offset = int(text.Buffer or 0) - ctypes.addressof(buf)
+    if text.Length <= 0 or offset < 0 or offset + text.Length > size:
+        return ""
+    return buf.raw[offset:offset + text.Length].decode("utf-16-le", "replace")
+
+
+def _pi_process_stats_ctypes() -> tuple[int, float] | None:
+    k32, psapi, ntdll = _process_api()
+    snapshot = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        return None
+    count = 0
+    total = 0
+    entry = _PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+    try:
+        more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.szExeFile.lower() == "node.exe":
+                handle = k32.OpenProcess(
+                    _PROCESS_QUERY_LIMITED_INFORMATION,
+                    False,
+                    entry.th32ProcessID,
+                )
+                if handle:
+                    try:
+                        if "pi-coding-agent" in _command_line(k32, ntdll, handle):
+                            memory = _PROCESS_MEMORY_COUNTERS_EX()
+                            memory.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS_EX)
+                            if psapi.GetProcessMemoryInfo(
+                                handle, ctypes.byref(memory), memory.cb
+                            ):
+                                count += 1
+                                total += int(memory.WorkingSetSize)
+                    finally:
+                        k32.CloseHandle(handle)
+            more = k32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snapshot)
+    return count, total / (1024 * 1024)
+
+
+def _pi_process_stats_wmic() -> tuple[int, float] | None:
     wmic = shutil.which("wmic")
     if not wmic:
         return None
@@ -586,6 +737,18 @@ def pi_process_stats() -> tuple[int, float] | None:
         return count, total / (1024 * 1024)
     except Exception:
         return None
+
+
+def pi_process_stats() -> tuple[int, float] | None:
+    """Running pi processes and their working set; Win32 API avoids spawning wmic."""
+    if sys.platform.startswith("win"):
+        try:
+            stats = _pi_process_stats_ctypes()
+        except Exception:
+            stats = None
+        if stats is not None:
+            return stats
+    return _pi_process_stats_wmic()
 
 
 def selftest() -> None:

@@ -45,12 +45,22 @@ Requirements: Python 3.12 and `pip install -r requirements.txt`
 
 ## Performance
 
-- Workspace/session rows are plain Tk widgets; session cards are cached and
-  filtered with `pack`/`pack_forget` instead of being rebuilt per keystroke.
+- Sidebar rows are reconciled in place: selecting a workspace only repaints
+  two rows instead of destroying and rebuilding the list, so the list no longer
+  jitters or resets its scroll position.
+- Session cards are pooled and reused across workspaces; search only
+  `pack`/`pack_forget`s matching cards.
+- Titles and paths are elided by pixel width (not character count), so long
+  Chinese titles cannot push the layout around.
 - Search waits 120 ms; initial UI is primed from `sessions-cache.json` while a
-  background scan refreshes it.
-- `python bench.py` measures startup, card build and filter times.
-- `python test_app.py` exercises search, deletion and command building.
+  background scan refreshes it. A refresh with no changes does not re-render.
+- State saves are debounced; `state.json` and `sessions-cache.json` are only
+  rewritten when their content actually changes.
+- pi process stats use the Win32 process API (~4 ms) instead of spawning
+  `wmic` (~140 ms), refresh every 30 s, and pause while the window is hidden.
+- `python bench.py` reports startup, selection, filtering and IO timings.
+- `python test_app.py` exercises selection reuse, search, deletion, IO dedupe
+  and command building.
 
 Typical launcher memory: ~45–55 MB working set (VS Code + Pylance is several GB).
 
@@ -71,4 +81,7 @@ re-parsed on refresh.
 - `sys.modules["numpy"] = None` is intentional: Pillow imports numpy, and
   numpy's OpenBLAS arenas commit ~750 MB. The launcher never uses numpy; child
   pi processes are unaffected because this only patches the launcher process.
-- Session cards are capped at `MAX_SESSION_CARDS` (120) per workspace.
+- Session cards are capped at `MAX_SESSION_CARDS` (120) per workspace and the
+  widget pool keeps at most that many cards for instant workspace switching.
+- pi process checks need no extra dependency; `wmic` is only a fallback on
+  non-Windows or unusual systems.

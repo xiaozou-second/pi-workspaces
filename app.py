@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -35,6 +36,8 @@ from theme import (
     BORDER,
     CARD,
     CARD_HOVER,
+    CHIP,
+    CHIP_TEXT,
     DIM,
     FONT,
     FONT_TITLE,
@@ -77,14 +80,27 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.scanning = False
         self._flash_id = 0
         self._stats_running = False
-        self._session_cards: dict[str, tk.Frame] = {}
-        self._cards_ws: str | None = None
+        self._session_cards: dict[str, object] = {}
+        self._card_pool: list = []
+        self._cards_source: list[core.Session] | None = None
+        self._cards_key: str | None = None
+        self._ws_rows: dict[str, dict] = {}
+        self._ws_order: list[str] = []
+        self._ws_empty: tk.Label | None = None
         self._empty_label: tk.Label | None = None
         self._search_after: str | None = None
-        self._last_scan = 0.0
+        self._state_dirty = False
+        self._save_after: str | None = None
+        self._scan_again = False
 
         self._fonts()
         self._build()
+        self._ctx_menu = tk.Menu(
+            self, tearoff=0, bg=PANEL, fg=TEXT,
+            activebackground=ACCENT, activeforeground=ACCENT_DARK,
+            bd=0, font=(FONT, 10),
+        )
+        self._render_all()
         self.bind("<Control-f>", self._focus_search)
         self.bind("<Control-r>", lambda _e: self._scan())
         self.bind("<F5>", lambda _e: self._scan())
@@ -115,6 +131,16 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.f_button = ctk.CTkFont(FONT, 12, "bold")
         self.f_pi = ctk.CTkFont(FONT_TITLE, 22, "bold")
         self.f_big_pi = ctk.CTkFont(FONT_TITLE, 64, "bold")
+
+        # Plain Tk fonts: shared by every row, and measurable for pixel ellipsis.
+        self.k_name = tkfont.Font(family=FONT, size=12, weight="bold")
+        self.k_count = tkfont.Font(family=FONT, size=9)
+        self.k_path = tkfont.Font(family=FONT, size=9)
+        self.k_title = tkfont.Font(family=FONT, size=12, weight="bold")
+        self.k_sub = tkfont.Font(family=FONT, size=9)
+        self.k_badge = tkfont.Font(family=FONT_TITLE, size=14, weight="bold")
+        self.k_open = tkfont.Font(family=FONT, size=10, weight="bold")
+        self.k_body = tkfont.Font(family=FONT, size=11)
 
     def _valid_geometry(self, geom: str) -> bool:
         match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geom)
@@ -235,7 +261,10 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         ctk.CTkLabel(side_head, text="工作区", font=self.f_h2, text_color=TEXT, anchor="w").grid(
             row=0, column=0, sticky="w"
         )
-        self.ws_count = ctk.CTkLabel(side_head, text="0", font=self.f_small, text_color=DIM, anchor="e")
+        self.ws_count = ctk.CTkLabel(
+            side_head, text="0", font=self.f_tiny, text_color=CHIP_TEXT, anchor="center",
+            fg_color=CHIP, corner_radius=8, width=30, height=19,
+        )
         self.ws_count.grid(row=0, column=1, sticky="e")
 
         self.ws_scroll = ctk.CTkScrollableFrame(
@@ -385,92 +414,152 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         sessions = core.load_cached_sessions()
         if not sessions:
             return
-        state = core.load_state()
-        workspaces, added = core.discover_workspaces(state, sessions)
+        workspaces, added = core.discover_workspaces(self.ui_state, sessions)
         if added:
-            core.save_state(state)
-        self.ui_state = state
+            self._save_state(now=True)
         self.sessions = sessions
         self.workspaces = workspaces
         self.by_key = {ws.key: ws for ws in workspaces}
+        previous = self.selected_key
         if self.selected_key not in self.by_key:
-            self.selected_key = state.get("lastSelected") or (
-                self.workspaces[0].key if self.workspaces else None
-            )
-        self._cards_ws = None
+            candidate = self.ui_state.get("lastSelected")
+            if candidate not in self.by_key:
+                candidate = self.workspaces[0].key if self.workspaces else None
+            self.selected_key = candidate
+        if self.selected_key and self.selected_key != previous:
+            self.ui_state["lastSelected"] = self.selected_key
+            self._save_state()
+        self._cards_source = None
         self._render_all()
         self._set_status(f"缓存 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话，正在刷新…")
 
+    def _save_state(self, now: bool = False) -> None:
+        self._state_dirty = True
+        if now:
+            self._flush_state()
+        elif self._save_after is None:
+            self._save_after = self.after(400, self._flush_state)
+
+    def _flush_state(self) -> None:
+        if self._save_after is not None:
+            try:
+                self.after_cancel(self._save_after)
+            except Exception:
+                pass
+            self._save_after = None
+        if not self._state_dirty:
+            return
+        self._state_dirty = False
+        try:
+            core.save_state(self.ui_state)
+        except Exception:
+            self._state_dirty = True
+
+    def _workspace_signature(self, workspaces=None) -> tuple:
+        source = self.workspaces if workspaces is None else workspaces
+        return tuple(
+            (ws.key, ws.path, ws.name, ws.custom_name, ws.pinned, ws.exists, ws.last_used, len(ws.sessions))
+            for ws in source
+        )
+
     def _scan(self) -> None:
         if self.scanning:
+            self._scan_again = True
             return
+        self._scan_again = False
+        self._flush_state()
         self.scanning = True
         self.refresh_btn.configure(state="disabled", text="扫描中")
         self.add_btn.configure(state="disabled")
         self._set_status("正在扫描会话…")
         threading.Thread(target=self._scan_worker, daemon=True).start()
 
+    def _maybe_rescan(self) -> None:
+        if self._scan_again:
+            self._scan_again = False
+            self.after(50, self._scan)
+
     def _scan_worker(self) -> None:
         try:
-            state = core.load_state()
             sessions = core.scan_sessions()
-            workspaces, added = core.discover_workspaces(state, sessions)
-            if added:
-                core.save_state(state)
             stats = core.pi_process_stats()
-            self.queue.put(
-                {"kind": "scan", "state": state, "sessions": sessions, "workspaces": workspaces, "stats": stats}
-            )
+            self.queue.put({"kind": "scan", "sessions": sessions, "stats": stats})
         except Exception as exc:  # keep the UI alive on bad session files
             self.queue.put({"kind": "error", "error": str(exc)})
 
     def _poll_queue(self) -> None:
         try:
-            item = self.queue.get_nowait()
-        except queue.Empty:
-            self.after(120, self._poll_queue)
-            return
-        if item.get("kind") == "scan":
-            self.scanning = False
-            self.refresh_btn.configure(state="normal", text="刷新")
-            self.add_btn.configure(state="normal")
-            self.ui_state = item["state"]
-            self.sessions = item["sessions"]
-            self.workspaces = item["workspaces"]
-            self.by_key = {ws.key: ws for ws in self.workspaces}
-            self._cards_ws = None
-            self._last_scan = time.time()
-            if self.selected_key not in self.by_key:
-                self.selected_key = self.ui_state.get("lastSelected") or (
-                    self.workspaces[0].key if self.workspaces else None
-                )
-            if self.selected_key:
-                self.ui_state["lastSelected"] = self.selected_key
-                core.save_state(self.ui_state)
-            self._render_all()
-            self._set_stats(item.get("stats"))
-            self._set_status(
-                f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话"
-            )
-        elif item.get("kind") == "stats":
+            while True:
+                try:
+                    item = self.queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle_queue_item(item)
+                except Exception:
+                    self.report_callback_exception(*sys.exc_info())
+        finally:
+            try:
+                self.after(250, self._poll_queue)
+            except tk.TclError:
+                pass
+
+    def _handle_queue_item(self, item: dict) -> None:
+        kind = item.get("kind")
+        if kind == "scan":
+            self._on_scan_done(item)
+        elif kind == "stats":
             self._set_stats(item.get("data"))
             self._stats_running = False
-        elif item.get("kind") == "error":
+        elif kind == "error":
             self.scanning = False
             self.refresh_btn.configure(state="normal", text="刷新")
             self.add_btn.configure(state="normal")
             self._set_status("扫描失败")
             messagebox.showerror("扫描失败", str(item.get("error")), parent=self)
-        self.after(120, self._poll_queue)
+            self._maybe_rescan()
+        self.after(250, self._poll_queue)
+
+    def _on_scan_done(self, item: dict) -> None:
+        self.scanning = False
+        self.refresh_btn.configure(state="normal", text="刷新")
+        self.add_btn.configure(state="normal")
+        sessions = item["sessions"]
+        workspaces, added = core.discover_workspaces(self.ui_state, sessions)
+        if added:
+            self._save_state(now=True)
+        changed = sessions != self.sessions or (
+            self._workspace_signature(workspaces) != self._workspace_signature()
+        )
+        if changed:
+            self.sessions = sessions
+            self.workspaces = workspaces
+            self.by_key = {ws.key: ws for ws in workspaces}
+            if self.selected_key not in self.by_key:
+                candidate = self.ui_state.get("lastSelected")
+                if candidate not in self.by_key:
+                    candidate = self.workspaces[0].key if self.workspaces else None
+                self.selected_key = candidate
+                if self.selected_key:
+                    self.ui_state["lastSelected"] = self.selected_key
+                    self._save_state()
+            self._render_all()
+        self._set_stats(item.get("stats"))
+        self._set_status(f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话")
+        self._maybe_rescan()
 
     def _stats_loop(self) -> None:
-        if not self._stats_running:
+        if not self._stats_running and self.winfo_viewable():
             self._stats_running = True
-            threading.Thread(
-                target=lambda: self.queue.put({"kind": "stats", "data": core.pi_process_stats()}),
-                daemon=True,
-            ).start()
-        self.after(20000, self._stats_loop)
+            threading.Thread(target=self._stats_worker, daemon=True).start()
+        self.after(30000, self._stats_loop)
+
+    def _stats_worker(self) -> None:
+        try:
+            data = core.pi_process_stats()
+        except Exception:
+            data = None
+        self.queue.put({"kind": "stats", "data": data})
 
     def _set_stats(self, stats) -> None:
         if stats is None:
@@ -500,23 +589,27 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
     def _select(self, key: str, render: bool = True) -> None:
         previous = self.selected_key
+        if key == previous:
+            if render:
+                self._render_main()
+            return
         self.selected_key = key
         self.ui_state["lastSelected"] = key
-        core.save_state(self.ui_state)
-        if key != previous:
-            self._clear_search()
+        self._save_state()
+        self._clear_search()
         if render:
-            self._render_workspaces()
+            self._apply_ws_selection()
             self._render_main()
 
     def _rediscover(self) -> None:
         workspaces, added = core.discover_workspaces(self.ui_state, self.sessions)
         if added:
-            core.save_state(self.ui_state)
+            self._save_state(now=True)
         self.workspaces = workspaces
         self.by_key = {ws.key: ws for ws in workspaces}
         if self.selected_key not in self.by_key:
             self.selected_key = self.workspaces[0].key if self.workspaces else None
+            self.ui_state["lastSelected"] = self.selected_key
 
     def _state_ws(self, key: str) -> dict | None:
         for ws in self.ui_state.get("workspaces", []):
@@ -537,16 +630,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         ws = self.by_key.get(key)
         if not ws:
             return
-        menu = tk.Menu(
-            self,
-            tearoff=0,
-            bg=PANEL,
-            fg=TEXT,
-            activebackground=ACCENT,
-            activeforeground=ACCENT_DARK,
-            bd=0,
-            font=(FONT, 10),
-        )
+        menu = self._ctx_menu
+        menu.delete(0, "end")
         menu.add_command(label="新建对话", command=lambda: self._new_chat(key))
         menu.add_command(label="新建命名对话…", command=lambda: self._new_named_chat(key))
         menu.add_command(
@@ -574,16 +659,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             menu.grab_release()
 
     def _session_menu(self, event, session: core.Session) -> None:
-        menu = tk.Menu(
-            self,
-            tearoff=0,
-            bg=PANEL,
-            fg=TEXT,
-            activebackground=ACCENT,
-            activeforeground=ACCENT_DARK,
-            bd=0,
-            font=(FONT, 10),
-        )
+        menu = self._ctx_menu
+        menu.delete(0, "end")
         menu.add_command(label="打开", command=lambda: self._open_session(session))
         menu.add_command(label="在资源管理器中显示", command=lambda: self._reveal_session(session))
         menu.add_command(label="复制会话路径", command=lambda: self._copy_session_path(session))
@@ -599,7 +676,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
     def _on_mode(self, value: str) -> None:
         self.ui_state["openMode"] = "tab" if value == "标签页" else "window"
-        core.save_state(self.ui_state)
+        self._save_state()
 
     def _add_workspace(self) -> None:
         ws = self._selected()
@@ -624,7 +701,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.ui_state["hidden"] = [
             p for p in self.ui_state.get("hidden", []) if core.norm_key(p) != key
         ]
-        core.save_state(self.ui_state)
+        self.ui_state["lastSelected"] = key
+        self._save_state(now=True)
         self.selected_key = key
         self._scan()
 
@@ -648,7 +726,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.ui_state["hidden"] = sorted(hidden)
         if self.selected_key == ws.key:
             self.selected_key = None
-        core.save_state(self.ui_state)
+            self.ui_state["lastSelected"] = None
+        self._save_state(now=True)
         self._scan()
 
     def _rename_selected(self) -> None:
@@ -665,7 +744,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         if item is None:
             return
         item["name"] = name.strip()
-        core.save_state(self.ui_state)
+        self._save_state(now=True)
         self._rediscover()
         self._render_all()
 
@@ -677,7 +756,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         if item is None:
             return
         item["pinned"] = not bool(item.get("pinned"))
-        core.save_state(self.ui_state)
+        self._save_state(now=True)
         self._rediscover()
         self._render_all()
 
@@ -746,7 +825,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         if item is not None:
             item["lastOpened"] = now
         ws.last_opened = now
-        core.save_state(self.ui_state)
+        self._save_state()
         self._render_main()
         self._flash(f"已打开「{ws.name}」")
 
@@ -776,9 +855,6 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         ws = self.by_key.get(session.key)
         if ws:
             ws.sessions = [s for s in ws.sessions if s.path != session.path]
-        card = self._session_cards.pop(session.path, None)
-        if card is not None:
-            card.destroy()
         self._render_main()
         self._render_workspaces()
         self._flash("会话已移到回收站")
@@ -807,7 +883,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             self.ui_state["geometry"] = self.geometry()
             if self.selected_key:
                 self.ui_state["lastSelected"] = self.selected_key
-            core.save_state(self.ui_state)
+            self._state_dirty = True
+            self._flush_state()
         except Exception:
             pass
         self.destroy()

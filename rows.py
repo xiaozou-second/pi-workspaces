@@ -1,4 +1,4 @@
-"""Tk row rendering mixed into the launcher window."""
+"""Incremental Tk row rendering mixed into the launcher window."""
 
 from __future__ import annotations
 
@@ -7,92 +7,374 @@ import tkinter as tk
 import core
 from theme import (
     ACCENT,
+    ACCENT_DARK,
+    BADGE,
     BORDER,
     CARD,
     CARD_HOVER,
+    CHIP,
+    CHIP_TEXT,
     DIM,
-    FONT,
-    FONT_TITLE,
     MAX_SESSION_CARDS,
     MUTED,
+    PANEL,
+    PILL_BORDER,
     ROSE,
     SELECTED,
+    SPINE,
     TEXT,
-    bind_click,
+    elide,
+    elide_middle,
 )
 
 
+class _SessionCard:
+    """One reusable session card; text and callbacks are updated in place."""
+
+    __slots__ = (
+        "app", "frame", "badge", "title", "sub", "open_btn", "session",
+        "blob", "title_text", "meta_text", "shown_title", "shown_meta",
+        "packed", "hover",
+    )
+
+    def __init__(self, parent, app) -> None:
+        self.app = app
+        self.session = None
+        self.blob = ""
+        self.title_text = ""
+        self.meta_text = ""
+        self.shown_title = None
+        self.shown_meta = None
+        self.packed = False
+        self.hover = False
+
+        self.frame = tk.Frame(
+            parent, bg=CARD, bd=0, highlightthickness=1, highlightbackground=BORDER
+        )
+        self.frame.grid_columnconfigure(1, weight=1)
+
+        self.badge = tk.Label(
+            self.frame, text="π", bg=BADGE, fg=ACCENT, font=app.k_badge,
+            width=2, height=1,
+        )
+        self.badge.grid(row=0, column=0, rowspan=2, padx=(11, 11), pady=10)
+
+        self.title = tk.Label(
+            self.frame, bg=CARD, fg=TEXT, font=app.k_title, anchor="w",
+            width=1,
+        )
+        self.title.grid(row=0, column=1, sticky="ew", pady=(10, 0))
+
+        self.sub = tk.Label(
+            self.frame, bg=CARD, fg=DIM, font=app.k_sub, anchor="w", width=1,
+        )
+        self.sub.grid(row=1, column=1, sticky="ew", pady=(1, 10))
+
+        self.open_btn = tk.Label(
+            self.frame, text="打开", bg=CARD, fg=MUTED, font=app.k_open,
+            padx=11, pady=3, highlightthickness=1,
+            highlightbackground=PILL_BORDER,
+        )
+        self.open_btn.grid(row=0, column=2, rowspan=2, padx=(10, 12))
+
+        for widget in (self.frame, self.badge, self.title, self.sub, self.open_btn):
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", lambda _e: self._open())
+            widget.bind("<Button-3>", lambda e: self._menu(e))
+            widget.bind("<Enter>", lambda _e: self._paint(True))
+            widget.bind("<Leave>", lambda e: self._leave(e))
+        self.title.bind("<Configure>", lambda _e: self._fit())
+        self.sub.bind("<Configure>", lambda _e: self._fit())
+
+    # ------------------------------------------------------------------ state
+
+    def set_session(self, session: core.Session | None) -> None:
+        self.session = session
+        if session is None:
+            self.title_text = ""
+            self.meta_text = ""
+            self.blob = ""
+        else:
+            self.title_text = session.title
+            self.meta_text = (
+                f"{core.pretty_when(session.updated)} · {session.messages} 条 · "
+                f"{session.model or '—'}"
+            )
+            self.blob = f"{session.title}\n{session.name or ''}\n{session.model or ''}".lower()
+        self.shown_title = None
+        self.shown_meta = None
+        self._fit()
+
+    def _fit(self) -> None:
+        width = self.title.winfo_width()
+        if width <= 30:
+            self.title.configure(text=self.title_text)
+            self.shown_title = None
+        else:
+            shown = elide(self.app.k_title, self.title_text, max(20, width - 2))
+            if shown != self.shown_title:
+                self.title.configure(text=shown)
+                self.shown_title = shown
+
+        width = self.sub.winfo_width()
+        if width <= 30:
+            self.sub.configure(text=self.meta_text)
+            self.shown_meta = None
+        else:
+            shown = elide(self.app.k_sub, self.meta_text, max(20, width - 2))
+            if shown != self.shown_meta:
+                self.sub.configure(text=shown)
+                self.shown_meta = shown
+
+    # ------------------------------------------------------------------- view
+
+    def show(self, before=None) -> None:
+        if self.packed:
+            return
+        options = {"fill": "x", "padx": (3, 4), "pady": (0, 6)}
+        if before is None:
+            self.frame.pack(**options)
+        else:
+            self.frame.pack(before=before, **options)
+        self.packed = True
+
+    def hide(self) -> None:
+        if self.packed:
+            self.frame.pack_forget()
+            self.packed = False
+        self._paint(False)
+
+    def _paint(self, hover: bool) -> None:
+        if self.hover == hover:
+            return
+        self.hover = hover
+        fill = CARD_HOVER if hover else CARD
+        for widget in (self.frame, self.title, self.sub, self.open_btn):
+            widget.configure(bg=fill)
+        self.frame.configure(highlightbackground=PILL_BORDER if hover else BORDER)
+        self.open_btn.configure(
+            fg=ACCENT if hover else MUTED,
+            highlightbackground=ACCENT if hover else PILL_BORDER,
+        )
+
+    def _leave(self, event) -> None:
+        if not self.hover:
+            return
+        if self._inside(event):
+            return
+        self._paint(False)
+
+    def _inside(self, event) -> bool:
+        try:
+            widget = self.app.winfo_containing(event.x_root, event.y_root)
+        except Exception:
+            return False
+        while widget is not None:
+            if widget is self.frame:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _open(self) -> None:
+        if self.session is not None:
+            self.app._open_session(self.session)
+
+    def _menu(self, event) -> None:
+        if self.session is not None:
+            self.app._session_menu(event, self.session)
+
+
 class RowsMixin:
+    # ------------------------------------------------------------- workspaces
+
     def _render_workspaces(self) -> None:
         self.ws_count.configure(text=str(len(self.workspaces)))
-        for child in self.ws_scroll.winfo_children():
-            child.destroy()
-        if not self.workspaces:
-            tk.Label(
-                self.ws_scroll, text="还没有工作区", bg=PANEL, fg=DIM, font=(FONT, 11)
-            ).pack(pady=22)
-            return
-        for ws in self.workspaces:
-            self._workspace_row(ws)
 
-    def _workspace_row(self, ws: core.Workspace) -> None:
-        selected = ws.key == self.selected_key
-        fill = SELECTED if selected else CARD
-        row = tk.Frame(
-            self.ws_scroll,
-            bg=fill,
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=ACCENT if selected else BORDER,
+        keys = [ws.key for ws in self.workspaces]
+        known = set(keys)
+        for key in [key for key in self._ws_rows if key not in known]:
+            self._ws_rows.pop(key)["frame"].destroy()
+
+        for ws in self.workspaces:
+            entry = self._ws_rows.get(ws.key)
+            if entry is None:
+                entry = self._create_ws_row(ws)
+                self._ws_rows[ws.key] = entry
+            self._update_ws_row(entry, ws)
+        self._apply_ws_selection()
+
+        if self.workspaces:
+            if self._ws_empty is not None:
+                self._ws_empty.pack_forget()
+        else:
+            if self._ws_empty is None:
+                self._ws_empty = tk.Label(
+                    self.ws_scroll, text="还没有工作区", bg=PANEL, fg=DIM,
+                    font=self.k_body, pady=18,
+                )
+            self._ws_empty.pack(pady=22)
+
+        if keys != self._ws_order:
+            self._order_ws_rows()
+            self._ws_order = keys
+
+    def _order_ws_rows(self) -> None:
+        next_frame = None
+        for ws in reversed(self.workspaces):
+            frame = self._ws_rows[ws.key]["frame"]
+            options = {"fill": "x", "padx": (3, 4), "pady": (0, 6)}
+            if next_frame is None:
+                frame.pack(**options)
+            else:
+                frame.pack(before=next_frame, **options)
+            next_frame = frame
+
+    def _create_ws_row(self, ws: core.Workspace) -> dict:
+        frame = tk.Frame(
+            self.ws_scroll, bg=CARD, bd=0,
+            highlightthickness=1, highlightbackground=BORDER,
         )
-        row.pack(fill="x", padx=3, pady=3)
-        if selected:
-            tk.Frame(row, bg=ACCENT, width=3).pack(side="left", fill="y")
-        inner = tk.Frame(row, bg=fill)
-        inner.pack(side="left", fill="both", expand=True, padx=11, pady=8)
-        top = tk.Frame(inner, bg=fill)
+        bar = tk.Frame(frame, width=3, bg=SPINE)
+        bar.pack(side="left", fill="y")
+        bar.pack_propagate(False)
+
+        inner = tk.Frame(frame, bg=CARD)
+        inner.pack(side="left", fill="both", expand=True, padx=(10, 9), pady=(8, 9))
+
+        top = tk.Frame(inner, bg=CARD)
         top.pack(fill="x")
         top.grid_columnconfigure(0, weight=1)
 
-        display_name = ws.name if len(ws.name) <= 26 else ws.name[:25] + "…"
-        label = ("★ " if ws.pinned else "") + display_name
         name = tk.Label(
-            top, text=label, bg=fill, fg=TEXT if selected else "#e7dff8",
-            font=(FONT, 12, "bold"), anchor="w",
+            top, bg=CARD, fg=TEXT, font=self.k_name, anchor="w", width=1,
         )
-        name.grid(row=0, column=0, sticky="w")
+        name.grid(row=0, column=0, sticky="ew")
         count = tk.Label(
-            top, text=f"{len(ws.sessions)} 会话", bg=fill,
-            fg=MUTED if selected else DIM, font=(FONT, 9), anchor="e",
+            top, bg=CHIP, fg=CHIP_TEXT, font=self.k_count, anchor="e",
+            padx=6, pady=1,
         )
-        count.grid(row=0, column=1, sticky="e")
+        count.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
-        path_text = core.short_path(ws.path, 46)
-        if not ws.exists:
-            path_text = "⚠ " + path_text
         path = tk.Label(
-            inner, text=path_text, bg=fill, fg=ROSE if not ws.exists else DIM,
-            font=(FONT, 9), anchor="w",
+            inner, bg=CARD, fg=DIM, font=self.k_path, anchor="w", width=1,
         )
-        path.pack(fill="x", pady=(2, 0))
+        path.pack(fill="x", pady=(3, 0))
 
-        click = lambda: self._select(ws.key)
-        double = lambda: self._new_chat(ws.key)
-        menu = lambda e: self._workspace_menu(e, ws.key)
-        widgets = (row, inner, top, name, count, path)
-        for widget in widgets:
-            bind_click(widget, click, double, menu)
+        entry = {
+            "frame": frame,
+            "bar": bar,
+            "inner": inner,
+            "top": top,
+            "name": name,
+            "count": count,
+            "path": path,
+            "ws": ws,
+            "name_text": "",
+            "path_text": "",
+            "count_text": "",
+            "shown_name": None,
+            "shown_path": None,
+            "selected": None,
+            "hover": False,
+            "painted": None,
+        }
 
-        def paint(color: str) -> None:
-            for widget in widgets:
-                try:
-                    widget.configure(bg=color)
-                except Exception:
-                    pass
+        for widget in (frame, bar, inner, top, name, count, path):
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", lambda _e, key=ws.key: self._select(key))
+            widget.bind("<Double-Button-1>", lambda _e, key=ws.key: self._new_chat(key))
+            widget.bind("<Button-3>", lambda e, key=ws.key: self._workspace_menu(e, key))
+            widget.bind("<Enter>", lambda _e, item=entry: self._ws_hover(item, True))
+            widget.bind("<Leave>", lambda e, item=entry: self._ws_leave(item, e))
+        name.bind("<Configure>", lambda _e, item=entry: self._fit_ws_text(item))
+        path.bind("<Configure>", lambda _e, item=entry: self._fit_ws_text(item))
+        return entry
 
-        for widget in widgets:
-            widget.bind("<Enter>", lambda _e: None if selected else paint(CARD_HOVER))
-            widget.bind("<Leave>", lambda _e: None if selected else paint(fill))
+    def _update_ws_row(self, entry: dict, ws: core.Workspace) -> None:
+        entry["ws"] = ws
+        name_text = ("★ " if ws.pinned else "") + ws.name
+        path_text = ("⚠ " if not ws.exists else "") + ws.path
+        count_text = f"{len(ws.sessions)} 会话"
+
+        if name_text != entry["name_text"]:
+            entry["name_text"] = name_text
+            entry["shown_name"] = None
+        if path_text != entry["path_text"]:
+            entry["path_text"] = path_text
+            entry["shown_path"] = None
+        if count_text != entry["count_text"]:
+            entry["count_text"] = count_text
+            entry["count"].configure(text=count_text)
+        self._fit_ws_text(entry)
+
+    def _fit_ws_text(self, entry: dict) -> None:
+        width = entry["name"].winfo_width()
+        if width <= 20:
+            entry["name"].configure(text=entry["name_text"])
+            entry["shown_name"] = None
+        else:
+            shown = elide(self.k_name, entry["name_text"], max(16, width - 2))
+            if shown != entry["shown_name"]:
+                entry["name"].configure(text=shown)
+                entry["shown_name"] = shown
+
+        width = entry["path"].winfo_width()
+        if width <= 20:
+            entry["path"].configure(text=entry["path_text"])
+            entry["shown_path"] = None
+        else:
+            shown = elide_middle(self.k_path, entry["path_text"], max(16, width - 2))
+            if shown != entry["shown_path"]:
+                entry["path"].configure(text=shown)
+                entry["shown_path"] = shown
+
+    def _ws_hover(self, entry: dict, hover: bool) -> None:
+        entry["hover"] = hover
+        self._paint_ws(entry)
+
+    def _ws_leave(self, entry: dict, event) -> None:
+        if not entry["hover"]:
+            return
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+        except Exception:
+            widget = None
+        while widget is not None:
+            if widget is entry["frame"]:
+                return
+            widget = getattr(widget, "master", None)
+        entry["hover"] = False
+        self._paint_ws(entry)
+
+    def _apply_ws_selection(self) -> None:
+        for key, entry in self._ws_rows.items():
+            entry["selected"] = key == self.selected_key
+            self._paint_ws(entry)
+
+    def _paint_ws(self, entry: dict) -> None:
+        selected = bool(entry["selected"])
+        hover = bool(entry["hover"]) and not selected
+        missing = not entry["ws"].exists
+        state = (selected, hover, missing)
+        if entry["painted"] == state:
+            return
+        entry["painted"] = state
+
+        fill = SELECTED if selected else (CARD_HOVER if hover else CARD)
+        border = ACCENT if selected else (PILL_BORDER if hover else BORDER)
+        spine = ACCENT if selected else SPINE
+        for widget in (entry["frame"], entry["inner"], entry["top"], entry["name"], entry["path"]):
+            widget.configure(bg=fill)
+        entry["frame"].configure(highlightbackground=border)
+        entry["bar"].configure(bg=spine)
+        entry["name"].configure(fg=TEXT if selected else "#e7dff8")
+        entry["path"].configure(fg=ROSE if missing else DIM)
+        entry["count"].configure(
+            bg=ACCENT if selected else CHIP,
+            fg=ACCENT_DARK if selected else CHIP_TEXT,
+        )
+
+    # ------------------------------------------------------------------- main
 
     def _render_main(self) -> None:
         ws = self._selected()
@@ -147,52 +429,56 @@ class RowsMixin:
         self.focus_set()
         self._render_sessions()
 
-    def _destroy_session_cards(self) -> None:
-        for card in self._session_cards.values():
+    # ------------------------------------------------------------------- cards
+
+    def _sync_session_cards(self, sessions: list[core.Session], reset: bool = False) -> None:
+        limit = min(len(sessions), MAX_SESSION_CARDS)
+        while len(self._card_pool) < limit:
+            self._card_pool.append(_SessionCard(self.session_scroll, self))
+        for index in range(limit):
+            self._card_pool[index].set_session(sessions[index])
+        for card in self._card_pool[limit:]:
+            card.hide()
+            card.set_session(None)
+        self._session_cards = {
+            sessions[index].path: self._card_pool[index] for index in range(limit)
+        }
+        self._cards_source = sessions
+        if reset:
             try:
-                card.destroy()
+                self.session_scroll._parent_canvas.yview_moveto(0)
             except Exception:
                 pass
-        self._session_cards.clear()
-        if self._empty_label is not None:
-            try:
-                self._empty_label.destroy()
-            except Exception:
-                pass
-            self._empty_label = None
-        self._cards_ws = None
 
     def _render_sessions(self) -> None:
         self._search_after = None
         ws = self._selected()
         if ws is None:
             return
-        if self._cards_ws != ws.key:
-            self._destroy_session_cards()
-            for session in ws.sessions[:MAX_SESSION_CARDS]:
-                self._session_row(session)
-            self._cards_ws = ws.key
+        if self._cards_source is not ws.sessions:
+            self._sync_session_cards(ws.sessions, reset=ws.key != self._cards_key)
+            self._cards_key = ws.key
         query = self.search.get().strip().lower()
-        visible = 0
-        for session in ws.sessions[:MAX_SESSION_CARDS]:
-            card = self._session_cards.get(session.path)
-            if card is None:
-                continue
-            match = (
-                not query
-                or query in session.title.lower()
-                or query in (session.name or "").lower()
-                or query in (session.model or "").lower()
-            )
-            if match:
-                card.pack(fill="x", padx=3, pady=3)
-                visible += 1
-            else:
-                card.pack_forget()
+        limit = len(self._session_cards)
+        matches = [not query or query in self._card_pool[i].blob for i in range(limit)]
+
+        for index, match in enumerate(matches):
+            if not match:
+                self._card_pool[index].hide()
+
+        next_frame = None
+        for index in range(limit - 1, -1, -1):
+            if matches[index]:
+                card = self._card_pool[index]
+                card.show(next_frame)
+                next_frame = card.frame
+
+        visible = sum(matches)
         if visible == 0:
             if self._empty_label is None:
                 self._empty_label = tk.Label(
-                    self.session_scroll, text="", bg=PANEL, fg=DIM, font=(FONT, 11), pady=24
+                    self.session_scroll, text="", bg=PANEL, fg=DIM,
+                    font=self.k_body, pady=24,
                 )
             self._empty_label.configure(
                 text="没有匹配的对话" if query else "还没有对话，点「新建对话」开始。"
@@ -200,50 +486,3 @@ class RowsMixin:
             self._empty_label.pack(pady=10)
         elif self._empty_label is not None:
             self._empty_label.pack_forget()
-
-    def _session_row(self, session: core.Session) -> None:
-        card = tk.Frame(
-            self.session_scroll, bg=CARD, bd=0, highlightthickness=1, highlightbackground=BORDER
-        )
-        card.grid_columnconfigure(1, weight=1)
-
-        badge = tk.Label(
-            card, text="π", bg="#2d2340", fg=ACCENT, font=(FONT_TITLE, 14, "bold"),
-            width=2, height=1,
-        )
-        badge.grid(row=0, column=0, rowspan=2, padx=(10, 10), pady=10)
-
-        title_text = session.title if len(session.title) <= 72 else session.title[:71] + "…"
-        title = tk.Label(
-            card, text=title_text, bg=CARD, fg=TEXT, font=(FONT, 12, "bold"),
-            anchor="w", justify="left",
-        )
-        title.grid(row=0, column=1, sticky="ew", pady=(10, 0))
-        meta = f"{core.pretty_date(session.updated)} · {session.messages} 条 · {session.model or '—'}"
-        sub = tk.Label(card, text=meta, bg=CARD, fg=DIM, font=(FONT, 9), anchor="w")
-        sub.grid(row=1, column=1, sticky="ew", pady=(1, 10))
-
-        open_btn = tk.Label(
-            card, text="打开", bg=CARD, fg=ACCENT, font=(FONT, 10, "bold"),
-            padx=10, pady=2, highlightthickness=1, highlightbackground="#6b4460",
-        )
-        open_btn.grid(row=0, column=2, rowspan=2, padx=10)
-
-        self._session_cards[session.path] = card
-        open_session = lambda: self._open_session(session)
-        menu = lambda e: self._session_menu(e, session)
-        for widget in (card, badge, title, sub, open_btn):
-            bind_click(widget, open_session, open_session, menu)
-
-        def enter(_event) -> None:
-            for widget in (card, title, sub, open_btn):
-                widget.configure(bg=CARD_HOVER)
-
-        def leave(_event) -> None:
-            for widget in (card, title, sub, open_btn):
-                widget.configure(bg=CARD)
-
-        for widget in (card, badge, title, sub, open_btn):
-            widget.bind("<Enter>", enter)
-            widget.bind("<Leave>", leave)
-
