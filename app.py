@@ -40,7 +40,6 @@ from theme import (
     FONT_TITLE,
     MUTED,
     PANEL,
-    ROSE,
     TEXT,
 )
 
