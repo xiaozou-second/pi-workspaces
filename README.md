@@ -2,9 +2,9 @@
 
 ![icon](assets/pi.png)
 
-A small dark Windows launcher for pi sessions. It records the workspaces you
-use, lists their conversations, and opens them in Windows Terminal — no VS Code
-required.
+A small dark launcher for pi sessions on Windows and Linux. It records the
+workspaces you use, lists their conversations, and opens them in a terminal —
+no VS Code required.
 
 > Unofficial launcher, not affiliated with the pi project.
 
@@ -16,30 +16,42 @@ required.
 - **Conversations** — title (session name or first user message), relative date,
   message count and model, newest first. Search by title/model with a short
   debounce.
-- **Open** — starts `pi` in Windows Terminal at the workspace folder, resumes a
+- **Open** — starts `pi` in a terminal at the workspace folder, resumes a
   selected session with `pi --session <path>`, or creates a new **named**
   conversation with `pi --name`.
-- **Manage** — delete a conversation to the Recycle Bin, reveal its file, copy
-  its path or ID, pin/rename workspaces.
+- **Manage** — delete a conversation to the Recycle Bin / trash, reveal its
+  file, copy its path or ID, pin/rename workspaces.
 - **Shortcuts** — `Ctrl+F` search, `Ctrl+N` new chat, `Ctrl+R` / `F5` refresh,
   `Esc` clear search. Double-click a workspace for a new chat, or a conversation
   to open it. Right-click for the full menu.
-- **Windows Terminal tabs or windows** — toggle in the header; remembered.
-- **Desktop shortcuts** — right-click a workspace → `桌面快捷方式`; the `.lnk`
-  embeds the folder path and opens pi there directly.
-- **Live pi usage** — bottom-right shows running `pi-coding-agent` processes and
-  their total working set.
+- **Terminal tabs or windows** — toggle in the header; remembered.
+- **Desktop shortcuts** — right-click a workspace → `桌面快捷方式`; a `.lnk` on
+  Windows or a FreeDesktop `.desktop` file on Linux opens pi there directly.
+- **Live pi usage** — bottom-right shows running `pi` processes and their
+  resident memory.
 
 The UI is in Chinese.
 
 ## Requirements
 
-- Windows 10/11
-- Python 3.12
+Windows 10/11:
+
+- Python 3.12+
 - `pip install -r requirements.txt` (`customtkinter==5.2.2`)
 - `wt.exe` (Windows Terminal) and `pi` on `PATH`
 
+Linux (X11 or Wayland):
+
+- Python 3.12+ with Tk (`sudo apt install python3-tk`)
+- `pip install -r requirements.txt`
+- A terminal emulator: `xfce4-terminal`, `gnome-terminal`, `konsole`, `tilix`,
+  `mate-terminal`, `kitty`, `alacritty`, `wezterm` or `xterm`
+  (override with `$TERMINAL`)
+- `pi` on `PATH`, or in the usual nvm locations
+
 ## Install and run
+
+Windows:
 
 ```powershell
 git clone https://github.com/xiaozou-second/pi-workspaces.git
@@ -48,21 +60,36 @@ python -m pip install -r requirements.txt
 pythonw app.py
 ```
 
+Linux:
+
+```bash
+git clone https://github.com/xiaozou-second/pi-workspaces.git
+cd pi-workspaces
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python app.py
+```
+
 Create or refresh the desktop shortcut:
 
 ```powershell
 python install_shortcuts.py
 ```
 
+```bash
+.venv/bin/python install_shortcuts.py
+```
+
 ## Data
 
-- State: `%LOCALAPPDATA%\pi-workspaces\state.json`
-- Session cache: `%LOCALAPPDATA%\pi-workspaces\sessions-cache.json`
-- Errors (pythonw has no console): `%LOCALAPPDATA%\pi-workspaces\error.log`
+- State: `%LOCALAPPDATA%\pi-workspaces\state.json` (Windows) or
+  `$XDG_DATA_HOME/pi-workspaces/state.json` (Linux)
+- Session cache: the same folder, `sessions-cache.json`
+- Errors: the same folder, `error.log`
 
 Delete this folder to reset the launcher. Session files under
 `~/.pi/agent/sessions` are never modified except when you explicitly delete a
-conversation to the Recycle Bin.
+conversation to the Recycle Bin / trash.
 
 The cache is keyed by session file size + mtime; unchanged sessions are not
 re-parsed on refresh.
@@ -81,19 +108,25 @@ re-parsed on refresh.
   re-render.
 - State saves are debounced; `state.json` and `sessions-cache.json` are only
   rewritten when their content actually changes.
-- pi process stats use the Win32 process API (~4 ms) instead of spawning
-  `wmic` (~140 ms), refresh every 30 s, and pause while the window is hidden.
+- pi process stats read `/proc` on Linux and use the Win32 process API on
+  Windows; both avoid spawning a helper process. They refresh every 30 s and
+  pause while the window is hidden.
 
 ## Development
 
-```powershell
+```bash
 python test_app.py   # selection reuse, search, deletion, IO dedupe, empty state
 python bench.py      # startup, selection, filtering and IO timings
 ```
 
 ## Notes
 
-- The launcher does not read VS Code. It uses `wt.exe`.
+- The launcher does not read VS Code. It uses `wt.exe` on Windows and a
+  detected terminal emulator on Linux.
+- On Linux, `.desktop` shortcuts honor `XDG_DESKTOP_DIR` and
+  `~/.config/user-dirs.dirs` (so `~/桌面` works on Chinese locales).
+- Session deletion uses `gio trash` when available, with a FreeDesktop trash
+  fallback, so nothing is unlinked permanently.
 - Opening a session that is already open in another pi process can write to the
   same session file. Close the old window first when in doubt.
 - `sys.modules["numpy"] = None` is intentional: Pillow imports numpy, and
@@ -101,8 +134,6 @@ python bench.py      # startup, selection, filtering and IO timings
   pi processes are unaffected because this only patches the launcher process.
 - Session cards are capped at `MAX_SESSION_CARDS` (120) per workspace and the
   widget pool keeps at most that many cards for instant workspace switching.
-- pi process checks need no extra dependency; `wmic` is only a fallback on
-  non-Windows or unusual systems.
 
 ## Disclaimer
 

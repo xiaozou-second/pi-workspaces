@@ -12,7 +12,6 @@ import ctypes
 import os
 import queue
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -40,13 +39,16 @@ from theme import (
     CHIP_TEXT,
     DIM,
     FONT,
+    FONT_FALLBACKS,
     FONT_TITLE,
+    TITLE_FALLBACKS,
     MUTED,
     PANEL,
     TEXT,
 )
 
 ICON = Path(__file__).resolve().parent / "assets" / "pi.ico"
+ICON_PNG = Path(__file__).resolve().parent / "assets" / "pi.png"
 ERROR_LOG = core.STATE_DIR / "error.log"
 
 ctk.set_appearance_mode("dark")
@@ -67,8 +69,11 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         try:
-            if ICON.exists():
+            if core.IS_WIN and ICON.exists():
                 self.iconbitmap(default=str(ICON))
+            elif ICON_PNG.exists():
+                self._icon_image = tk.PhotoImage(file=str(ICON_PNG))
+                self.iconphoto(True, self._icon_image)
         except Exception:
             pass
 
@@ -98,7 +103,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._ctx_menu = tk.Menu(
             self, tearoff=0, bg=PANEL, fg=TEXT,
             activebackground=ACCENT, activeforeground=ACCENT_DARK,
-            bd=0, font=(FONT, 10),
+            bd=0, font=(self.font_family, 10),
         )
         self._render_all()
         self.bind("<Control-f>", self._focus_search)
@@ -122,25 +127,29 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             pass
 
     def _fonts(self) -> None:
-        self.f_title = ctk.CTkFont(FONT_TITLE, 24, "bold")
-        self.f_h1 = ctk.CTkFont(FONT, 20, "bold")
-        self.f_h2 = ctk.CTkFont(FONT, 14, "bold")
-        self.f_body = ctk.CTkFont(FONT, 12)
-        self.f_small = ctk.CTkFont(FONT, 11)
-        self.f_tiny = ctk.CTkFont(FONT, 10)
-        self.f_button = ctk.CTkFont(FONT, 12, "bold")
-        self.f_pi = ctk.CTkFont(FONT_TITLE, 22, "bold")
-        self.f_big_pi = ctk.CTkFont(FONT_TITLE, 64, "bold")
+        available = set(tkfont.families(self))
+        self.font_family = next((name for name in (FONT, *FONT_FALLBACKS) if name in available), "TkDefaultFont")
+        self.font_title = next((name for name in (FONT_TITLE, *TITLE_FALLBACKS) if name in available), self.font_family)
+
+        self.f_title = ctk.CTkFont(self.font_title, 24, "bold")
+        self.f_h1 = ctk.CTkFont(self.font_family, 20, "bold")
+        self.f_h2 = ctk.CTkFont(self.font_family, 14, "bold")
+        self.f_body = ctk.CTkFont(self.font_family, 12)
+        self.f_small = ctk.CTkFont(self.font_family, 11)
+        self.f_tiny = ctk.CTkFont(self.font_family, 10)
+        self.f_button = ctk.CTkFont(self.font_family, 12, "bold")
+        self.f_pi = ctk.CTkFont(self.font_title, 22, "bold")
+        self.f_big_pi = ctk.CTkFont(self.font_title, 64, "bold")
 
         # Plain Tk fonts: shared by every row, and measurable for pixel ellipsis.
-        self.k_name = tkfont.Font(family=FONT, size=12, weight="bold")
-        self.k_count = tkfont.Font(family=FONT, size=9)
-        self.k_path = tkfont.Font(family=FONT, size=9)
-        self.k_title = tkfont.Font(family=FONT, size=12, weight="bold")
-        self.k_sub = tkfont.Font(family=FONT, size=9)
-        self.k_badge = tkfont.Font(family=FONT_TITLE, size=14, weight="bold")
-        self.k_open = tkfont.Font(family=FONT, size=10, weight="bold")
-        self.k_body = tkfont.Font(family=FONT, size=11)
+        self.k_name = tkfont.Font(family=self.font_family, size=12, weight="bold")
+        self.k_count = tkfont.Font(family=self.font_family, size=9)
+        self.k_path = tkfont.Font(family=self.font_family, size=9)
+        self.k_title = tkfont.Font(family=self.font_family, size=12, weight="bold")
+        self.k_sub = tkfont.Font(family=self.font_family, size=9)
+        self.k_badge = tkfont.Font(family=self.font_title, size=14, weight="bold")
+        self.k_open = tkfont.Font(family=self.font_family, size=10, weight="bold")
+        self.k_body = tkfont.Font(family=self.font_family, size=11)
 
     def _valid_geometry(self, geom: str) -> bool:
         match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geom)
@@ -158,6 +167,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             pass
 
     def _set_dark_titlebar(self) -> None:
+        if not core.IS_WIN:
+            return
         try:
             self.update_idletasks()
             hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
@@ -768,7 +779,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             messagebox.showerror("路径不存在", ws.path, parent=self)
             return
         try:
-            os.startfile(ws.path)
+            core.open_path(ws.path)
         except Exception as exc:
             messagebox.showerror("无法打开目录", str(exc), parent=self)
 
@@ -866,12 +877,9 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
     def _reveal_session(self, session: core.Session) -> None:
         try:
-            subprocess.Popen(
-                ["explorer.exe", "/select,", str(Path(session.path))],
-                creationflags=core.CREATE_NO_WINDOW,
-            )
+            core.reveal_file(session.path)
         except Exception as exc:
-            messagebox.showerror("无法打开资源管理器", str(exc), parent=self)
+            messagebox.showerror("无法打开文件管理器", str(exc), parent=self)
 
     def _copy_session_path(self, session: core.Session) -> None:
         self.clipboard_clear()
@@ -891,10 +899,11 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
 
 def main() -> None:
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        pass
+    if core.IS_WIN:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
     try:
         app = PiWorkspaces()
         app.mainloop()

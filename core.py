@@ -8,19 +8,24 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
+import urllib.parse
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
 APP_NAME = "Pi Workspaces"
-CREATE_NO_WINDOW = 0x08000000
+IS_WIN = sys.platform.startswith("win")
+CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
-LOCAL = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".local" / "share"))
+XDG_DATA = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+LOCAL = Path(os.environ.get("LOCALAPPDATA") or XDG_DATA)
 STATE_DIR = LOCAL / "pi-workspaces"
 STATE_PATH = STATE_DIR / "state.json"
 CACHE_PATH = STATE_DIR / "sessions-cache.json"
@@ -428,12 +433,30 @@ def discover_workspaces(state: dict, sessions: list[Session]) -> tuple[list[Work
 
 
 def desktop_dir() -> Path:
+    if IS_WIN:
+        candidates = []
+        for env in ("OneDrive", "OneDriveConsumer", "USERPROFILE"):
+            root = os.environ.get(env)
+            if root:
+                candidates.append(Path(root) / "Desktop")
+        candidates.append(Path.home() / "Desktop")
+        for path in candidates:
+            if path.is_dir():
+                return path
+        return Path.home()
     candidates = []
-    for env in ("OneDrive", "OneDriveConsumer", "USERPROFILE"):
-        root = os.environ.get(env)
-        if root:
-            candidates.append(Path(root) / "Desktop")
-    candidates.append(Path.home() / "Desktop")
+    xdg = os.environ.get("XDG_DESKTOP_DIR")
+    if xdg:
+        candidates.append(Path(xdg))
+    user_dirs = Path.home() / ".config" / "user-dirs.dirs"
+    try:
+        for line in user_dirs.read_text(encoding="utf-8").splitlines():
+            if line.startswith("XDG_DESKTOP_DIR="):
+                raw = line.split("=", 1)[1].strip().strip('"')
+                candidates.append(Path(raw.replace("$HOME", str(Path.home()))))
+    except OSError:
+        pass
+    candidates += [Path.home() / "桌面", Path.home() / "Desktop"]
     for path in candidates:
         if path.is_dir():
             return path
@@ -442,6 +465,10 @@ def desktop_dir() -> Path:
 
 def ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def sh_quote(value: str) -> str:
+    return shlex.quote(value)
 
 
 def wt_path() -> str | None:
@@ -457,13 +484,105 @@ def workspace_color(name: str) -> str:
     return TAB_COLORS[total % len(TAB_COLORS)]
 
 
+def quote(value: str) -> str:
+    return ps_quote(value) if IS_WIN else sh_quote(value)
+
+
+def pi_path() -> str:
+    """Resolve pi so GUI-launched shortcuts do not need the shell PATH."""
+    found = shutil.which("pi")
+    if found:
+        return found
+    for pattern in (
+        ".config/nvm/versions/node/*/bin/pi",
+        ".nvm/versions/node/*/bin/pi",
+        ".local/bin/pi",
+    ):
+        hits = list(Path.home().glob(pattern))
+        if hits:
+            return str(max(hits, key=lambda hit: hit.stat().st_mtime))
+    for path in (Path("/usr/local/bin/pi"), Path("/usr/bin/pi")):
+        if path.exists():
+            return str(path)
+    return "pi"
+
+
 def build_pi_command(session_path: str | None = None, name: str | None = None) -> str:
-    parts = ["pi"]
+    parts = ["pi"] if IS_WIN else [sh_quote(pi_path())]
     if name:
-        parts += ["--name", ps_quote(name)]
+        parts += ["--name", quote(name)]
     if session_path:
-        parts += ["--session", ps_quote(session_path)]
+        parts += ["--session", quote(session_path)]
     return " ".join(parts)
+
+
+TERMINALS = (
+    "xfce4-terminal",
+    "konsole",
+    "gnome-terminal",
+    "tilix",
+    "mate-terminal",
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "xterm",
+)
+
+
+def terminal_path() -> str | None:
+    env = os.environ.get("TERMINAL")
+    if env:
+        found = shutil.which(env)
+        if found:
+            return found
+        if Path(env).is_file():
+            return env
+    for name in TERMINALS:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def build_terminal_args(
+    workdir: str,
+    session_path: str | None,
+    mode: str = "tab",
+    name: str | None = None,
+) -> list[str]:
+    """Terminal emulator argv for POSIX; tabs fall back to windows where unsupported."""
+    term = terminal_path()
+    if not term:
+        raise RuntimeError("找不到终端模拟器（试试安装 xfce4-terminal 或 xterm）")
+    pi_args = [pi_path()]
+    if name:
+        pi_args += ["--name", name]
+    if session_path:
+        pi_args += ["--session", session_path]
+    exe = Path(term).name
+    title = f"Pi · {Path(workdir).name or workdir}"
+    if exe.startswith("xfce4-terminal"):
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", f"--title={title}", "-x", *pi_args]
+    if exe == "gnome-terminal":
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", "--title", title, "--", *pi_args]
+    if exe == "konsole":
+        return [term, "--new-tab" if mode == "tab" else "--new-window",
+                "--workdir", workdir, "-p", f"tabtitle={title}", "-e", *pi_args]
+    if exe == "tilix":
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", "--title", title, "-e", *pi_args]
+    if exe == "mate-terminal":
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", f"--title={title}", "-x", *pi_args]
+    if exe == "kitty":
+        return [term, "--directory", workdir, "-T", title, *pi_args]
+    if exe == "alacritty":
+        return [term, "--working-directory", workdir, "--title", title, "-e", *pi_args]
+    if exe == "wezterm":
+        return [term, "start", "--cwd", workdir, "--", *pi_args]
+    return [term, "-e", *pi_args]
 
 
 def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab", name: str | None = None) -> list[str]:
@@ -493,12 +612,17 @@ def launch(workdir: str, session_path: str | None = None, mode: str = "tab", nam
     path = Path(workdir)
     if not path.exists():
         raise FileNotFoundError(f"工作区不存在：{workdir}")
-    args = build_wt_args(str(path), session_path, mode, name)
+    args = (
+        build_wt_args(str(path), session_path, mode, name)
+        if IS_WIN
+        else build_terminal_args(str(path), session_path, mode, name)
+    )
     proc = subprocess.Popen(
         args,
         cwd=str(path),
         creationflags=CREATE_NO_WINDOW,
         close_fds=True,
+        start_new_session=not IS_WIN,
     )
     return proc.pid
 
@@ -532,7 +656,66 @@ def create_shortcut(target: str, args: str, workdir: str, name: str, icon: str |
     return dest
 
 
+def _linux_icon(icon: str | None) -> str | None:
+    if not icon:
+        return None
+    path = Path(icon).resolve()
+    if path.suffix.lower() == ".ico":
+        png = path.with_suffix(".png")
+        if png.exists():
+            path = png
+    return str(path)
+
+
+def desktop_quote(value: str) -> str:
+    """Quote one Exec argument per the FreeDesktop desktop-entry spec."""
+    value = value.replace("%", "%%")
+    if value and re.fullmatch(r"[A-Za-z0-9_./:=+@,-]+", value):
+        return value
+    escaped = re.sub(r'([\\"`$])', r"\\\1", value)
+    return f'"{escaped}"'
+
+
+def create_desktop_entry(
+    name: str,
+    argv: list[str],
+    workdir: str,
+    icon: str | None,
+    terminal: bool = False,
+) -> Path:
+    """Write a FreeDesktop .desktop launcher to the desktop folder."""
+    dest = desktop_dir() / f"{safe_filename(name)}.desktop"
+    icon_line = f"Icon={icon}\n" if icon else ""
+    body = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={name}\n"
+        f"Exec={' '.join(desktop_quote(part) for part in argv)}\n"
+        f"Path={workdir}\n"
+        f"{icon_line}"
+        f"Terminal={'true' if terminal else 'false'}\n"
+        "Categories=Development;\n"
+    )
+    dest.write_text(body, encoding="utf-8")
+    dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    gio = shutil.which("gio")
+    if gio:
+        try:
+            subprocess.run(
+                [gio, "set", str(dest), "metadata::trusted", "true"],
+                capture_output=True, timeout=5,
+            )
+        except Exception:
+            pass
+    return dest
+
+
 def create_workspace_shortcut(workspace: Workspace, icon: str | None) -> Path:
+    if not IS_WIN:
+        argv = build_terminal_args(workspace.path, None, "window", None)
+        return create_desktop_entry(
+            f"Pi - {workspace.name}", argv, workspace.path, _linux_icon(icon)
+        )
     wt = wt_path()
     if not wt:
         raise RuntimeError("找不到 Windows Terminal")
@@ -557,8 +740,44 @@ class _SHFILEOPSTRUCTW(ctypes.Structure):
     ]
 
 
+def _trash_file(path: Path) -> None:
+    """Move to the FreeDesktop trash; gio also updates metadata and caches."""
+    source = Path(path).resolve()
+    gio = shutil.which("gio")
+    if gio:
+        try:
+            proc = subprocess.run(
+                [gio, "trash", str(source)], capture_output=True, text=True, timeout=15
+            )
+            if proc.returncode == 0 and not source.exists():
+                return
+        except Exception:
+            pass
+    files = XDG_DATA / "Trash" / "files"
+    info = XDG_DATA / "Trash" / "info"
+    files.mkdir(parents=True, exist_ok=True)
+    info.mkdir(parents=True, exist_ok=True)
+    dest = files / source.name
+    counter = 1
+    while dest.exists():
+        dest = files / f"{source.stem}.{counter}{source.suffix}"
+        counter += 1
+    (info / f"{dest.name}.trashinfo").write_text(
+        "[Trash Info]\n"
+        f"Path={urllib.parse.quote(str(source))}\n"
+        f"DeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n",
+        encoding="utf-8",
+    )
+    shutil.move(str(source), str(dest))
+    if source.exists():
+        raise OSError("文件仍在原位置，删除未完成")
+
+
 def recycle_file(path: Path) -> None:
-    """Move a file to the Recycle Bin instead of deleting it permanently."""
+    """Move a file to the Recycle Bin / trash instead of deleting it permanently."""
+    if not IS_WIN:
+        _trash_file(Path(path))
+        return
     source = str(Path(path).resolve()) + "\0\0"
     flags = 0x40 | 0x10 | 0x04 | 0x400  # ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
     op = _SHFILEOPSTRUCTW(None, 3, source, None, flags, False, None, None)
@@ -570,11 +789,50 @@ def recycle_file(path: Path) -> None:
 
 
 def create_launcher_shortcut(app_path: Path, icon: str | None) -> Path:
+    if not IS_WIN:
+        argv = [sys.executable, str(app_path)]
+        return create_desktop_entry(
+            "Pi Workspaces", argv, str(app_path.parent), _linux_icon(icon), terminal=False
+        )
     python = Path(sys.executable)
     pythonw = python.with_name("pythonw.exe")
     target = str(pythonw if pythonw.exists() else python)
     args = f'"{app_path}"'
     return create_shortcut(target, args, str(app_path.parent), "Pi Workspaces", icon)
+
+
+def open_path(path: str | Path) -> None:
+    target = str(path)
+    if IS_WIN:
+        os.startfile(target)
+        return
+    opener = shutil.which("xdg-open") or shutil.which("gio")
+    if not opener:
+        raise RuntimeError("找不到 xdg-open")
+    subprocess.Popen(
+        [opener, target], cwd=str(Path(target).parent),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, start_new_session=True,
+    )
+
+
+def reveal_file(file: str | Path) -> None:
+    target = Path(file)
+    if IS_WIN:
+        subprocess.Popen(
+            ["explorer.exe", "/select,", str(target)],
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return
+    thunar = shutil.which("thunar")
+    if thunar:
+        subprocess.Popen(
+            [thunar, "--select", str(target)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, start_new_session=True,
+        )
+        return
+    open_path(target.parent if target.is_file() else target)
 
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -739,16 +997,91 @@ def _pi_process_stats_wmic() -> tuple[int, float] | None:
         return None
 
 
+def _cmdline_is_pi(parts: list[str]) -> bool:
+    """pi sets its process title to `pi`, so the bundle path is not in argv."""
+    if any("pi-coding-agent" in part for part in parts):
+        return True
+    return any(part and Path(part).name == "pi" for part in parts)
+
+
+def _pi_process_stats_proc() -> tuple[int, float] | None:
+    """Linux: read /proc directly, which is much cheaper than spawning ps."""
+    root = Path("/proc")
+    if not root.is_dir():
+        return None
+    count = 0
+    total = 0
+    for entry in root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            exe = Path(os.readlink(entry / "exe")).name
+        except OSError:
+            continue
+        if exe not in ("node", "nodejs", "pi"):
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        parts = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+        if not _cmdline_is_pi(parts):
+            continue
+        try:
+            for line in (entry / "status").read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                if line.startswith("VmRSS:"):
+                    total += int(line.split()[1]) * 1024
+                    count += 1
+                    break
+        except (OSError, ValueError, IndexError):
+            continue
+    return count, total / (1024 * 1024)
+
+
+def _pi_process_stats_ps() -> tuple[int, float] | None:
+    ps = shutil.which("ps")
+    if not ps:
+        return None
+    try:
+        proc = subprocess.run(
+            [ps, "-axo", "rss=,args="],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except Exception:
+        return None
+    count = 0
+    total = 0
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not _cmdline_is_pi(parts[1].split()[:3]):
+            continue
+        try:
+            total += int(parts[0])
+            count += 1
+        except ValueError:
+            continue
+    return count, total / 1024
+
+
 def pi_process_stats() -> tuple[int, float] | None:
-    """Running pi processes and their working set; Win32 API avoids spawning wmic."""
-    if sys.platform.startswith("win"):
+    """Running pi processes and their resident memory."""
+    if IS_WIN:
         try:
             stats = _pi_process_stats_ctypes()
         except Exception:
             stats = None
+        return stats if stats is not None else _pi_process_stats_wmic()
+    if sys.platform.startswith("linux"):
+        stats = _pi_process_stats_proc()
         if stats is not None:
             return stats
-    return _pi_process_stats_wmic()
+    return _pi_process_stats_ps()
 
 
 def selftest() -> None:

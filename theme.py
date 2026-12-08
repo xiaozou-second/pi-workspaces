@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter.font as tkfont
 
 BG = "#16121d"
@@ -22,8 +23,18 @@ ACCENT = "#ff8fc7"
 ACCENT_HOVER = "#ffa8d4"
 ACCENT_DARK = "#1a1220"
 ROSE = "#ff7a90"
-FONT = "Microsoft YaHei UI"
-FONT_TITLE = "Segoe UI Variable Display"
+if sys.platform.startswith("win"):
+    FONT = "Microsoft YaHei UI"
+    FONT_TITLE = "Segoe UI Variable Display"
+else:
+    FONT = "Noto Sans CJK SC"
+    FONT_TITLE = "Noto Sans CJK SC"
+# First installed family wins; Tk stretches CJK with whichever is available.
+FONT_FALLBACKS = (
+    "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans CJK TC",
+    "WenQuanYi Micro Hei", "DejaVu Sans", "Liberation Sans",
+)
+TITLE_FALLBACKS = FONT_FALLBACKS
 MAX_SESSION_CARDS = 120
 
 
