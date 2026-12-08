@@ -24,7 +24,10 @@ no VS Code required.
 - **Shortcuts** — `Ctrl+F` search, `Ctrl+N` new chat, `Ctrl+R` / `F5` refresh,
   `Esc` clear search. Double-click a workspace for a new chat, or a conversation
   to open it. Right-click for the full menu.
-- **Terminal tabs or windows** — toggle in the header; remembered.
+- **Terminal tabs or windows** — toggle in the header; remembered. kitty,
+  alacritty, wezterm and xterm have no CLI tabs, so they always open one
+  window; xfce4-terminal gets a tab only when a window already exists (its
+  `--tab` otherwise adds an empty tab).
 - **Desktop shortcuts** — right-click a workspace → `桌面快捷方式`; a `.lnk` on
   Windows or a FreeDesktop `.desktop` file on Linux opens pi there directly.
 - **Live pi usage** — bottom-right shows running `pi` processes and their
@@ -44,10 +47,14 @@ Linux (X11 or Wayland):
 
 - Python 3.12+ with Tk (`sudo apt install python3-tk`)
 - `pip install -r requirements.txt`
-- A terminal emulator: `xfce4-terminal`, `gnome-terminal`, `konsole`, `tilix`,
-  `mate-terminal`, `kitty`, `alacritty`, `wezterm` or `xterm`
-  (override with `$TERMINAL`)
+- A terminal emulator: `kitty`, `xfce4-terminal`, `gnome-terminal`, `konsole`,
+  `tilix`, `mate-terminal`, `alacritty`, `wezterm` or `xterm`
 - `pi` on `PATH`, or in the usual nvm locations
+
+The default terminal is taken from `$TERMINAL`, then the desktop setting
+(XFCE `helpers.rc`, GNOME or KDE), then Debian's `x-terminal-emulator`
+alternative, and only then the first installed terminal. Override it with
+`$TERMINAL=kitty`.
 
 ## Install and run
 

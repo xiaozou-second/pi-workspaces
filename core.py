@@ -529,14 +529,119 @@ TERMINALS = (
 )
 
 
+def _existing_tool(value: str | None) -> str | None:
+    if not value:
+        return None
+    found = shutil.which(value)
+    if found:
+        return found
+    candidate = Path(value).expanduser()
+    return str(candidate) if candidate.is_file() else None
+
+
+def _xfce_default_terminal() -> str | None:
+    conf = Path.home() / ".config" / "xfce4" / "helpers.rc"
+    try:
+        for line in conf.read_text(encoding="utf-8").splitlines():
+            if line.startswith("TerminalEmulator="):
+                return _existing_tool(line.split("=", 1)[1].strip())
+    except OSError:
+        pass
+    return None
+
+
+def _gsettings_default_terminal() -> str | None:
+    gsettings = shutil.which("gsettings")
+    if not gsettings:
+        return None
+    try:
+        proc = subprocess.run(
+            [gsettings, "get", "org.gnome.desktop.default-applications.terminal", "exec"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return _existing_tool(proc.stdout.strip().strip("'"))
+
+
+def _kde_default_terminal() -> str | None:
+    for tool in ("kreadconfig6", "kreadconfig5"):
+        reader = shutil.which(tool)
+        if not reader:
+            continue
+        try:
+            proc = subprocess.run(
+                [reader, "--group", "General", "--key", "TerminalApplication", "--file", "kdeglobals"],
+                capture_output=True, text=True, timeout=3,
+            )
+        except Exception:
+            continue
+        if proc.returncode == 0:
+            found = _existing_tool(proc.stdout.strip())
+            if found:
+                return found
+    return None
+
+
+def _link_names(path: str) -> list[str]:
+    names = []
+    current = Path(os.path.abspath(path))
+    for _ in range(10):
+        names.append(current.name)
+        try:
+            if not current.is_symlink():
+                break
+            target = current.readlink()
+        except OSError:
+            break
+        current = target if target.is_absolute() else current.parent / target
+    return names
+
+
+def terminal_kind(path: str) -> str:
+    """Map wrappers and symlinks (x-terminal-emulator) back to a known terminal."""
+    for name in _link_names(path):
+        base = name.replace(".wrapper", "")
+        if base in TERMINALS:
+            return base
+    return Path(path).name
+
+
+def _xfce_terminal_running() -> bool:
+    """--tab with no open window creates an extra empty tab, so detect windows."""
+    root = Path("/proc")
+    if not root.is_dir():
+        return bool(shutil.which("pgrep") and subprocess.run(
+            ["pgrep", "-x", "xfce4-terminal"], capture_output=True
+        ).returncode == 0)
+    for entry in root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            state = (entry / "stat").read_text(encoding="utf-8", errors="replace").split()[2]
+        except (OSError, IndexError):
+            continue
+        if comm == "xfce4-terminal" and state != "Z":
+            return True
+    return False
+
+
 def terminal_path() -> str | None:
-    env = os.environ.get("TERMINAL")
+    """$TERMINAL, then the desktop default, then the first installed terminal."""
+    env = _existing_tool(os.environ.get("TERMINAL"))
     if env:
-        found = shutil.which(env)
+        return env
+    if not IS_WIN:
+        for detect in (_xfce_default_terminal, _gsettings_default_terminal, _kde_default_terminal):
+            found = detect()
+            if found:
+                return found
+        found = _existing_tool("x-terminal-emulator")
         if found:
             return found
-        if Path(env).is_file():
-            return env
     for name in TERMINALS:
         found = shutil.which(name)
         if found:
@@ -559,10 +664,11 @@ def build_terminal_args(
         pi_args += ["--name", name]
     if session_path:
         pi_args += ["--session", session_path]
-    exe = Path(term).name
+    exe = terminal_kind(term)
     title = f"Pi · {Path(workdir).name or workdir}"
     if exe.startswith("xfce4-terminal"):
-        return [term, "--tab" if mode == "tab" else "--window",
+        tab = mode == "tab" and _xfce_terminal_running()
+        return [term, "--tab" if tab else "--window",
                 f"--working-directory={workdir}", f"--title={title}", "-x", *pi_args]
     if exe == "gnome-terminal":
         return [term, "--tab" if mode == "tab" else "--window",
@@ -617,12 +723,16 @@ def launch(workdir: str, session_path: str | None = None, mode: str = "tab", nam
         if IS_WIN
         else build_terminal_args(str(path), session_path, mode, name)
     )
+    quiet = {}
+    if not IS_WIN:
+        quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     proc = subprocess.Popen(
         args,
         cwd=str(path),
         creationflags=CREATE_NO_WINDOW,
         close_fds=True,
         start_new_session=not IS_WIN,
+        **quiet,
     )
     return proc.pid
 
