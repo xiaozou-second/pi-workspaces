@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tkinter as tk
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -92,6 +93,43 @@ cache_mtime = core.CACHE_PATH.stat().st_mtime_ns
 core.scan_sessions()
 assert core.CACHE_PATH.stat().st_mtime_ns == cache_mtime, "cache rewritten"
 print("io dedupe ok")
+
+# One scandir per session folder must see exactly the files glob() sees.
+sessions_root = core.AGENT_DIR / "sessions"
+expected = {str(p) for p in sessions_root.glob("*/*.jsonl")}
+walked = {str(p) for p, _ in core._session_files(sessions_root)}
+assert walked == expected, f"walk mismatch {len(walked)} vs {len(expected)}"
+print("scan walk ok", len(walked))
+
+# Never schedule more than one queue poller; each queued item used to add one.
+def poll_chains() -> int:
+    ids = a.tk.splitlist(a.tk.call("after", "info"))
+    return sum(1 for i in ids if "poll_queue" in str(a.tk.call("after", "info", i)))
+
+a.queue.put({"kind": "stats", "data": None})
+a.queue.put({"kind": "scan", "sessions": a.sessions, "stats": None})
+for _ in range(20):
+    a.update()
+    time.sleep(0.01)
+assert poll_chains() == 1, f"poll chains {poll_chains()}"
+print("poll loop ok")
+
+# Re-rendering unchanged main content must not touch any widget options.
+a._render_main()
+configured = []
+real_configure = tk.Misc.configure
+
+def counting_configure(widget, cnf=None, **kw):
+    configured.append(widget)
+    return real_configure(widget, cnf, **kw)
+
+tk.Misc.configure = counting_configure
+try:
+    a._render_main()
+finally:
+    tk.Misc.configure = real_configure
+assert not configured, f"{len(configured)} redundant configures"
+print("render dedupe ok")
 
 assert "--name" in core.build_pi_command(None, "named chat")
 print("command ok", core.build_pi_command(None, "named chat"))

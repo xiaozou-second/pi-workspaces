@@ -28,12 +28,19 @@ from theme import (
 )
 
 
+def _cfg(widget, **options) -> None:
+    """Configure only changed options; every CTk configure triggers a redraw."""
+    changed = {key: value for key, value in options.items() if widget.cget(key) != value}
+    if changed:
+        widget.configure(**changed)
+
+
 class _SessionCard:
     """One reusable session card; text and callbacks are updated in place."""
 
     __slots__ = (
         "app", "frame", "badge", "title", "sub", "open_btn", "session",
-        "blob", "title_text", "meta_text", "shown_title", "shown_meta",
+        "blob", "title_text", "meta_text", "title_key", "meta_key",
         "packed", "hover",
     )
 
@@ -43,8 +50,8 @@ class _SessionCard:
         self.blob = ""
         self.title_text = ""
         self.meta_text = ""
-        self.shown_title = None
-        self.shown_meta = None
+        self.title_key = None
+        self.meta_key = None
         self.packed = False
         self.hover = False
 
@@ -91,40 +98,48 @@ class _SessionCard:
     def set_session(self, session: core.Session | None) -> None:
         self.session = session
         if session is None:
-            self.title_text = ""
-            self.meta_text = ""
-            self.blob = ""
+            title_text = ""
+            meta_text = ""
+            blob = ""
         else:
-            self.title_text = session.title
-            self.meta_text = (
+            title_text = session.title
+            meta_text = (
                 f"{core.pretty_when(session.updated)} · {session.messages} 条 · "
                 f"{session.model or '—'}"
             )
-            self.blob = f"{session.title}\n{session.name or ''}\n{session.model or ''}".lower()
-        self.shown_title = None
-        self.shown_meta = None
+            blob = f"{session.title}\n{session.name or ''}\n{session.model or ''}".lower()
+        self.blob = blob
+        if title_text != self.title_text:
+            self.title_text = title_text
+            self.title_key = None
+        if meta_text != self.meta_text:
+            self.meta_text = meta_text
+            self.meta_key = None
         self._fit()
 
     def _fit(self) -> None:
+        """Elide to the current width, skipping unchanged width/text pairs."""
         width = self.title.winfo_width()
-        if width <= 30:
-            self.title.configure(text=self.title_text)
-            self.shown_title = None
-        else:
-            shown = elide(self.app.k_title, self.title_text, max(20, width - 2))
-            if shown != self.shown_title:
+        key = (width, self.title_text)
+        if key != self.title_key:
+            self.title_key = key
+            shown = (
+                self.title_text if width <= 30
+                else elide(self.app.k_title, self.title_text, max(20, width - 2))
+            )
+            if self.title.cget("text") != shown:
                 self.title.configure(text=shown)
-                self.shown_title = shown
 
         width = self.sub.winfo_width()
-        if width <= 30:
-            self.sub.configure(text=self.meta_text)
-            self.shown_meta = None
-        else:
-            shown = elide(self.app.k_sub, self.meta_text, max(20, width - 2))
-            if shown != self.shown_meta:
+        key = (width, self.meta_text)
+        if key != self.meta_key:
+            self.meta_key = key
+            shown = (
+                self.meta_text if width <= 30
+                else elide(self.app.k_sub, self.meta_text, max(20, width - 2))
+            )
+            if self.sub.cget("text") != shown:
                 self.sub.configure(text=shown)
-                self.shown_meta = shown
 
     # ------------------------------------------------------------------- view
 
@@ -188,7 +203,7 @@ class RowsMixin:
     # ------------------------------------------------------------- workspaces
 
     def _render_workspaces(self) -> None:
-        self.ws_count.configure(text=str(len(self.workspaces)))
+        _cfg(self.ws_count, text=str(len(self.workspaces)))
 
         keys = [ws.key for ws in self.workspaces]
         known = set(keys)
@@ -272,8 +287,8 @@ class RowsMixin:
             "name_text": "",
             "path_text": "",
             "count_text": "",
-            "shown_name": None,
-            "shown_path": None,
+            "name_key": None,
+            "path_key": None,
             "selected": None,
             "hover": False,
             "painted": None,
@@ -298,35 +313,38 @@ class RowsMixin:
 
         if name_text != entry["name_text"]:
             entry["name_text"] = name_text
-            entry["shown_name"] = None
+            entry["name_key"] = None
         if path_text != entry["path_text"]:
             entry["path_text"] = path_text
-            entry["shown_path"] = None
+            entry["path_key"] = None
         if count_text != entry["count_text"]:
             entry["count_text"] = count_text
             entry["count"].configure(text=count_text)
         self._fit_ws_text(entry)
 
     def _fit_ws_text(self, entry: dict) -> None:
+        """Elide workspace name/path, skipping unchanged width/text pairs."""
         width = entry["name"].winfo_width()
-        if width <= 20:
-            entry["name"].configure(text=entry["name_text"])
-            entry["shown_name"] = None
-        else:
-            shown = elide(self.k_name, entry["name_text"], max(16, width - 2))
-            if shown != entry["shown_name"]:
+        key = (width, entry["name_text"])
+        if key != entry["name_key"]:
+            entry["name_key"] = key
+            shown = (
+                entry["name_text"] if width <= 20
+                else elide(self.k_name, entry["name_text"], max(16, width - 2))
+            )
+            if entry["name"].cget("text") != shown:
                 entry["name"].configure(text=shown)
-                entry["shown_name"] = shown
 
         width = entry["path"].winfo_width()
-        if width <= 20:
-            entry["path"].configure(text=entry["path_text"])
-            entry["shown_path"] = None
-        else:
-            shown = elide_middle(self.k_path, entry["path_text"], max(16, width - 2))
-            if shown != entry["shown_path"]:
+        key = (width, entry["path_text"])
+        if key != entry["path_key"]:
+            entry["path_key"] = key
+            shown = (
+                entry["path_text"] if width <= 20
+                else elide_middle(self.k_path, entry["path_text"], max(16, width - 2))
+            )
+            if entry["path"].cget("text") != shown:
                 entry["path"].configure(text=shown)
-                entry["shown_path"] = shown
 
     def _ws_hover(self, entry: dict, hover: bool) -> None:
         entry["hover"] = hover
@@ -384,17 +402,17 @@ class RowsMixin:
             return
         self.main_empty.grid_remove()
         self.main_content.grid()
-        self.main_title.configure(text=ws.name)
-        self.main_path.configure(text=core.short_path(ws.path, 80))
+        _cfg(self.main_title, text=ws.name)
+        _cfg(self.main_path, text=core.short_path(ws.path, 80))
         meta = f"{len(ws.sessions)} 个对话 · 最近 {core.pretty_time(ws.last_used)}"
         if not ws.exists:
             meta += " · 路径不存在"
-        self.main_meta.configure(text=meta, text_color=ROSE if not ws.exists else MUTED)
-        self.btn_new.configure(state="normal" if ws.exists else "disabled")
-        self.btn_resume.configure(state="normal" if ws.exists and ws.sessions else "disabled")
-        self.btn_folder.configure(state="normal" if ws.exists else "disabled")
-        self.btn_shortcut.configure(state="normal" if ws.exists else "disabled")
-        self.search.configure(state="normal")
+        _cfg(self.main_meta, text=meta, text_color=ROSE if not ws.exists else MUTED)
+        _cfg(self.btn_new, state="normal" if ws.exists else "disabled")
+        _cfg(self.btn_resume, state="normal" if ws.exists and ws.sessions else "disabled")
+        _cfg(self.btn_folder, state="normal" if ws.exists else "disabled")
+        _cfg(self.btn_shortcut, state="normal" if ws.exists else "disabled")
+        _cfg(self.search, state="normal")
         self._render_sessions()
 
     def _clear_search(self) -> None:

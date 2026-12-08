@@ -529,7 +529,6 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             self._set_status("扫描失败")
             messagebox.showerror("扫描失败", str(item.get("error")), parent=self)
             self._maybe_rescan()
-        self.after(250, self._poll_queue)
 
     def _on_scan_done(self, item: dict) -> None:
         self.scanning = False

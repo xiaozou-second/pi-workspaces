@@ -276,6 +276,40 @@ class Session:
         return norm_key(self.cwd)
 
 
+def _session_files(sessions_dir: Path):
+    """Yield (path, stat) for `sessions/<folder>/*.jsonl` with one scandir each.
+
+    scandir fills DirEntry.stat() from the directory listing on Windows, so an
+    unchanged scan costs ~6x less than glob() + Path.stat() per file.
+    """
+    try:
+        subdirs = os.scandir(sessions_dir)
+    except OSError:
+        return
+    with subdirs:
+        for sub in subdirs:
+            try:
+                if not sub.is_dir():
+                    continue
+            except OSError:
+                continue
+            try:
+                entries = os.scandir(sub.path)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    if not entry.name.endswith(".jsonl"):
+                        continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    yield Path(entry.path), st
+
+
 def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[Session]:
     sessions_dir = agent_dir / "sessions"
     if not sessions_dir.exists():
@@ -285,11 +319,7 @@ def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[S
         cache = {}
     fresh: dict[str, dict] = {}
     result: list[Session] = []
-    for path in sessions_dir.glob("*/*.jsonl"):
-        try:
-            st = path.stat()
-        except OSError:
-            continue
+    for path, st in _session_files(sessions_dir):
         key = str(path)
         hit = cache.get(key)
         if (
