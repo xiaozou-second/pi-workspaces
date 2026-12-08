@@ -432,6 +432,25 @@ class RowsMixin:
 
     # ------------------------------------------------------------------- main
 
+    def _render_header(self, ws: core.Workspace, query: str = "") -> None:
+        if self.search_all and query:
+            _cfg(self.main_dot, bg=ACCENT)
+            _cfg(self.main_title, text="搜索结果")
+            _cfg(self.main_path, text="全部工作区 · 按最近排序")
+            _cfg(
+                self.main_meta,
+                text=f"{len(self._visible_cards)} 个匹配",
+                text_color=MUTED,
+            )
+            return
+        _cfg(self.main_dot, bg=core.workspace_color(ws.name))
+        _cfg(self.main_title, text=ws.name)
+        _cfg(self.main_path, text=core.short_path(ws.path, 80))
+        meta = f"{len(ws.sessions)} 个对话 · 最近 {core.pretty_time(ws.last_used)}"
+        if not ws.exists:
+            meta += " · 路径不存在"
+        _cfg(self.main_meta, text=meta, text_color=ROSE if not ws.exists else MUTED)
+
     def _render_main(self) -> None:
         ws = self._selected()
         if ws is None:
@@ -443,13 +462,7 @@ class RowsMixin:
             return
         self.main_empty.grid_remove()
         self.main_content.grid()
-        _cfg(self.main_dot, bg=core.workspace_color(ws.name))
-        _cfg(self.main_title, text=ws.name)
-        _cfg(self.main_path, text=core.short_path(ws.path, 80))
-        meta = f"{len(ws.sessions)} 个对话 · 最近 {core.pretty_time(ws.last_used)}"
-        if not ws.exists:
-            meta += " · 路径不存在"
-        _cfg(self.main_meta, text=meta, text_color=ROSE if not ws.exists else MUTED)
+        self._render_header(ws)
         _cfg(self.btn_new, state="normal" if ws.exists else "disabled")
         _cfg(self.btn_resume, state="normal" if ws.exists and ws.sessions else "disabled")
         _cfg(self.btn_folder, state="normal" if ws.exists else "disabled")
@@ -584,6 +597,7 @@ class RowsMixin:
             next_frame = card.frame
         self._visible_cards = [self._card_pool[index] for index in range(limit)]
         _cfg(self.search_count, text=f"{limit} 条" if query else "")
+        self._render_header(ws, query)
 
         if limit == 0:
             if self._empty_label is None:

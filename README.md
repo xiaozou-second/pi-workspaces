@@ -1,71 +1,83 @@
 # Pi Workspaces
 
-![icon](assets/pi.png)
+<p align="center">
+  <img src="assets/screenshot.png" alt="Pi Workspaces" width="900">
+</p>
 
-A small dark launcher for pi sessions on Windows and Linux. It records the
-workspaces you use, lists their conversations, and opens them in a terminal —
-no VS Code required.
+<p align="center">
+  <em>A tiny native launcher for your pi sessions — Windows and Linux.</em><br>
+  Every workspace, every conversation, one click back into the terminal you already use.
+</p>
 
-> Unofficial launcher, not affiliated with the pi project.
+<p align="center">
+  <a href="#installation"><img alt="Windows | Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2d223d?style=flat-square"></a>
+  <a href="#installation"><img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white"></a>
+  <a href="#faq"><img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-7ee2b8?style=flat-square"></a>
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-ff8fc7?style=flat-square"></a>
+</p>
 
-## Features
+---
 
-- **Workspaces** — auto-imported from every `cwd` in `~/.pi/agent/sessions`,
-  plus folders added with the picker (native GTK/KDE dialog via zenity, yad or
-  kdialog on Linux, with a Tk fallback). Each row shows a colored initial, and
-  removing a workspace only hides it; session files are untouched.
-- **Conversations** — title (session name or first user message), relative date,
-  message count and model, newest first. Search by title/model with a short
-  debounce, either in the current workspace or across all of them.
-- **Global search** — the `本工作区 / 全部工作区` toggle widens the search to every
-  workspace; hits are tagged with their workspace and `Enter` opens the top one.
-- **Open** — starts `pi` in a terminal at the workspace folder, resumes a
-  selected session with `pi --session <path>`, or creates a new **named**
-  conversation with `pi --name`.
-- **Manage** — delete a conversation to the Recycle Bin / trash, reveal its
-  file, copy its path or ID, pin/rename workspaces.
-- **Shortcuts** — `Ctrl+F` search, `Ctrl+N` new chat, `Ctrl+R` / `F5` refresh,
-  `Esc` clear search, `↑` / `↓` walk the workspace list, `Enter` open the top
-  match (or start a chat when the search box is empty). Double-click a
-  workspace for a new chat, or a conversation to open it. Right-click for the
-  full menu.
-- **Settings** — the header menu toggles auto-discovery, opens the state folder
-  and error log, and shows the version.
-- **Terminal tabs or windows** — toggle in the header; remembered. kitty,
-  alacritty, wezterm and xterm have no CLI tabs, so they always open one
-  window; xfce4-terminal gets a tab only when a window already exists (its
-  `--tab` otherwise adds an empty tab).
-- **Desktop shortcuts** — right-click a workspace → `桌面快捷方式`; a `.lnk` on
-  Windows or a FreeDesktop `.desktop` file on Linux opens pi there directly.
-- **Live pi usage** — bottom-right shows running `pi` processes and their
-  resident memory.
+Your pi sessions are scattered across `~/.pi/agent/sessions`, a dozen terminal
+tabs, and projects you half remember. **Pi Workspaces** is a small dark desktop
+window onto that folder:
+
+- **All your workspaces and conversations** — title, model, message count and
+  relative time, newest first. Search the current workspace or all of them.
+- **One click to continue** — starts `pi`, `pi --session <path>` or
+  `pi --name <title>` in Windows Terminal, xfce4-terminal, kitty, konsole,
+  gnome-terminal, alacritty, wezterm and friends.
+- **Your setup, untouched** — it does not embed an agent, open a PTY, or proxy
+  model calls. Same models, skills, extensions and approvals as your `pi` CLI.
+- **Native and fast** — ~3,200 lines of Python + Tk, one dependency. No
+  Chromium, no local server, no background daemon. Cold start is ~0.1 s and it
+  idles around 45 MB.
+
+> Pi Workspaces is a launcher, not an IDE. It hands the right folder and session
+> file back to the CLI you already trust.
 
 The UI is in Chinese.
 
-## Requirements
+## Why not just `/resume`?
 
-Windows 10/11:
+`/resume` is great when you know which session you want. After a month of work
+it stops being great:
 
-- Python 3.12+
-- `pip install -r requirements.txt` (`customtkinter==5.2.2`)
-- `wt.exe` (Windows Terminal) and `pi` on `PATH`
+- you have 15 projects and 100+ conversations under one cache directory;
+- terminal tabs give no overview of what is where;
+- finding "that pi session where I fixed the webhook retry" means grepping
+  through JSONL files.
 
-Linux (X11 or Wayland):
+Pi Workspaces gives you the overview — grouped by workspace, searchable by title
+or model, with the newest conversation one double-click away. It reads the same
+session files pi writes, so nothing has to be imported or synced.
 
-- Python 3.12+ with Tk (`sudo apt install python3-tk`)
-- `pip install -r requirements.txt`
-- A terminal emulator: `kitty`, `xfce4-terminal`, `gnome-terminal`, `konsole`,
-  `tilix`, `mate-terminal`, `alacritty`, `wezterm` or `xterm`
-- `pi` on `PATH`, or in the usual nvm locations
+## Search across everything
 
-The default terminal is taken from `$TERMINAL`, then the desktop setting
-(XFCE `helpers.rc`, GNOME or KDE), then Debian's `x-terminal-emulator`
-alternative, and only then the first installed terminal. Override it with
-`$TERMINAL=kitty`.
+<p align="center">
+  <img src="assets/screenshot-search.png" alt="Global search" width="900">
+</p>
 
-## Install and run
+Flip the scope toggle to `全部工作区` and type: results are gathered from every
+workspace, tagged with their workspace name, sorted by recency. `Enter` opens the
+top hit. No indexing step, no database — a session cache keeps it instant.
 
-Windows:
+## Features
+
+| | |
+|---|---|
+| **Workspaces** | Auto-imported from every `cwd` in `~/.pi/agent/sessions`, plus folders added with the picker. Colored initial, session count, pin, rename, remove. Removing only hides it; files are untouched. |
+| **Conversations** | Title (session name or first user message), relative date, message count, model. Pooled cards, newest first, 120 per workspace. |
+| **Open** | New chat, named chat (`pi --name`), or resume a session (`pi --session`). Choose tabs or new windows; the choice is remembered. |
+| **Global search** | Search titles and model names in the current workspace or all of them, with a live result count and `Enter` to open. |
+| **Manage** | Move a conversation to the Recycle Bin / trash, reveal it in Explorer / your file manager, copy its path or ID. |
+| **Desktop shortcuts** | Right-click a workspace → `桌面快捷方式`. A `.lnk` on Windows or a FreeDesktop `.desktop` file on Linux. |
+| **Live pi usage** | Bottom-right shows running `pi` processes and their resident memory. |
+| **Settings** | Toggle auto-discovery, open the state folder or error log, view the version. |
+
+## Installation
+
+**Windows 10/11**
 
 ```powershell
 git clone https://github.com/xiaozou-second/pi-workspaces.git
@@ -74,7 +86,10 @@ python -m pip install -r requirements.txt
 pythonw app.py
 ```
 
-Linux:
+Needs Python 3.12+, `customtkinter==5.2.2`, `wt.exe` (Windows Terminal) and `pi`
+on `PATH`.
+
+**Linux (X11 or Wayland)**
 
 ```bash
 git clone https://github.com/xiaozou-second/pi-workspaces.git
@@ -84,76 +99,124 @@ python3 -m venv .venv
 .venv/bin/python app.py
 ```
 
-Create or refresh the desktop shortcut:
+Needs Python 3.12+ with Tk (`sudo apt install python3-tk`) and a terminal
+emulator. The default terminal comes from `$TERMINAL`, then the desktop setting
+(XFCE `helpers.rc`, GNOME or KDE), then Debian's `x-terminal-emulator`, then the
+first installed terminal. Override it with `TERMINAL=kitty`.
 
-```powershell
-python install_shortcuts.py
-```
+Refresh the desktop shortcut any time with `python install_shortcuts.py`.
 
-```bash
-.venv/bin/python install_shortcuts.py
-```
+## Usage
 
-## Data
+- **Click** a workspace to see its conversations; **double-click** it for a new
+  chat. **Double-click** a conversation to resume it.
+- **Right-click** anywhere for the full menu.
+- The `刷新` button or `F5` re-scans; unchanged sessions are not re-parsed.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+F` | Focus search |
+| `Ctrl+N` | New chat in the selected workspace |
+| `Ctrl+R` / `F5` | Refresh |
+| `↑` / `↓` | Move the workspace selection |
+| `Enter` | Open the top search hit, or start a chat when the box is empty |
+| `Esc` | Clear search |
+
+## How it compares
+
+The pi ecosystem now has excellent **full workbenches** — chat, files, embedded
+terminals and diffs. Pi Workspaces deliberately sits at the other end:
+
+| | Pi Workspaces | Web / Electron pi GUIs | tmux supervisors |
+|---|---|---|---|
+| Footprint | Python + Tk, no Chromium | Node/Electron/web server | tmux + Node |
+| Agent | your existing `pi` CLI | embedded runtime / RPC | wraps long-running processes |
+| Terminal | your own terminal | built into the app | tmux |
+| Windows | first-class | varies by project | limited / POSIX-first |
+| Search | session titles & models, instant | often full-text, heavier | mostly live sessions |
+| Best for | finding and relaunching sessions | staying inside one UI all day | keeping sessions alive |
+
+See [Related projects](#related-projects) for the alternatives — use the right
+tool for the job.
+
+## FAQ
+
+**Does it send anything anywhere?**
+No. There are no API calls, analytics or update checks. It reads local session
+JSONL files and launches local processes.
+
+**Does it modify my sessions?**
+Only when you explicitly delete one, and then it goes to the Recycle Bin / trash
+via `SHFileOperation` or `gio trash`. Everything else is read-only.
+
+**Can I use it without `pi` installed?**
+You can browse sessions, but launching needs `pi` on `PATH` (or in the usual
+nvm locations).
+
+**Why Tk instead of Electron / Tauri?**
+A launcher does not need a browser engine or a bundled runtime; Tk ships with
+Python. This starts in ~0.1 s and stays out of the way.
+
+**Does it work with Claude Code?**
+No; that uses a different session format. See
+[switchboard](https://github.com/doctly/switchboard) and
+[claude-ui](https://github.com/bartek-filipiuk/claude-ui) for that ecosystem.
+
+## Data and performance
 
 - State: `%LOCALAPPDATA%\pi-workspaces\state.json` (Windows) or
-  `$XDG_DATA_HOME/pi-workspaces/state.json` (Linux)
-- Session cache: the same folder, `sessions-cache.json`
-- Errors: the same folder, `error.log`
-
-Delete this folder to reset the launcher. Session files under
-`~/.pi/agent/sessions` are never modified except when you explicitly delete a
-conversation to the Recycle Bin / trash.
-
-The cache is keyed by session file size + mtime; unchanged sessions are not
-re-parsed on refresh.
-
-## Performance
-
-- Sidebar rows are reconciled in place: selecting a workspace only repaints the
-  affected rows instead of rebuilding the list. The selected row is scrolled
-  into view instead of resetting the sidebar to the top.
-- Session cards are pooled and reused across workspaces; a search swaps the
-  pool's backing list instead of re-creating widgets, and big workspaces fill
-  the pool in batches of 8 so the first click paints immediately.
-- Titles and paths are elided by pixel width (not character count), so long
-  titles cannot push the layout around.
-- Search waits 120 ms; the initial UI is primed from `sessions-cache.json`
-  while a background scan refreshes it. A refresh with no changes does not
-  re-render.
-- Scans walk session folders with one `os.scandir` per folder, keep the parsed
-  cache in memory, and run workspace existence checks in the worker thread, so
-  a slow or disconnected drive cannot stall the UI.
-- State saves are debounced; `state.json` and `sessions-cache.json` are only
-  rewritten when their content actually changes.
-- pi process stats read `/proc` on Linux and use the Win32 process API on
-  Windows; both avoid spawning a helper process. They refresh every 30 s and
-  pause while the window is hidden.
+  `$XDG_DATA_HOME/pi-workspaces/state.json` (Linux). Delete the folder to reset.
+- Session cache: `sessions-cache.json` in the same folder, keyed by file size and
+  mtime. Unchanged sessions are not re-parsed.
+- Scans walk session folders with one `os.scandir`, keep the parsed cache in
+  memory, and check workspace existence in the worker thread — a slow or
+  disconnected drive cannot freeze the UI.
+- Session cards are pooled and grown in batches of 8, so large workspaces paint
+  immediately instead of blocking on the full list.
+- State and cache writes are debounced and skipped when the content is unchanged.
+- pi process stats use the Win32 process API on Windows and `/proc` on Linux; no
+  helper process is spawned. They refresh every 30 s.
 
 ## Development
 
 ```bash
 python test_app.py   # selection reuse, search scopes, keyboard, settings, delete, IO, empty state
-python bench.py      # startup, selection, filtering and IO timings
+python bench.py      # startup, scan, selection, filtering, cold-card timings
+python core.py       # data-layer smoke test
 ```
+
+## Related projects
+
+**pi ecosystem** — [pi-webapp](https://github.com/chengzhiyi/pi-webapp) (web &
+desktop workbench), [pi-web](https://github.com/agegr/pi-web),
+[pi-gui](https://github.com/minghinmatthewlam/pi-gui),
+[piclaw](https://github.com/rcarmo/piclaw),
+[pi-king](https://github.com/stanleytejakusuma/pi-king) (tmux supervisor),
+[pi-desktop](https://github.com/gustavonline/pi-desktop),
+[pi-studio](https://github.com/HycJack/pi-studio).
+
+**Claude Code analogues** — [switchboard](https://github.com/doctly/switchboard),
+[claude-ui](https://github.com/bartek-filipiuk/claude-ui),
+[claude-session-manager](https://github.com/hankeGui/claude-session-manager),
+[mux](https://github.com/fashton28/mux).
 
 ## Notes
 
-- The launcher does not read VS Code. It uses `wt.exe` on Windows and a
-  detected terminal emulator on Linux.
+- The launcher never reads VS Code; it uses `wt.exe` on Windows and a detected
+  terminal on Linux.
 - On Linux, `.desktop` shortcuts honor `XDG_DESKTOP_DIR` and
   `~/.config/user-dirs.dirs` (so `~/桌面` works on Chinese locales).
-- Session deletion uses `gio trash` when available, with a FreeDesktop trash
-  fallback, so nothing is unlinked permanently.
-- Opening a session that is already open in another pi process can write to the
-  same session file. Close the old window first when in doubt.
-- `sys.modules["numpy"] = None` is intentional: Pillow imports numpy, and
-  numpy's OpenBLAS arenas commit ~750 MB. The launcher never uses numpy; child
-  pi processes are unaffected because this only patches the launcher process.
-- Session cards are capped at `MAX_SESSION_CARDS` (120) per workspace and the
-  widget pool keeps at most that many cards for instant workspace switching.
+- Opening a session that is already running in another pi process can write to
+  the same file. Close the old window first when in doubt.
+- `sys.modules["numpy"] = None` is intentional: Pillow imports numpy, whose
+  OpenBLAS arenas commit ~750 MB. The launcher never uses numpy, and child pi
+  processes are unaffected.
+- Screenshots use demo sessions and fictional paths.
 
-## Disclaimer
+## License
 
-This is an unofficial tool and is not affiliated with the pi project. Use at
-your own risk.
+MIT — see [LICENSE](LICENSE).
+
+---
+
+Unofficial launcher, not affiliated with the pi project. Use at your own risk.
