@@ -89,6 +89,12 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._card_pool: list = []
         self._cards_source: list[core.Session] | None = None
         self._cards_key: str | None = None
+        self._card_target: list[core.Session] | None = None
+        self._card_after: str | None = None
+        self._view_key = None
+        self._view_list: list[core.Session] = []
+        self._visible_cards: list = []
+        self.search_all = bool(self.ui_state.get("searchAll"))
         self._ws_rows: dict[str, dict] = {}
         self._ws_order: list[str] = []
         self._ws_empty: tk.Label | None = None
@@ -97,6 +103,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._state_dirty = False
         self._save_after: str | None = None
         self._scan_again = False
+        self._exists: dict[str, bool] = {}
+        self._reveal_pending = False
 
         self._fonts()
         self._build()
@@ -105,16 +113,25 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             activebackground=ACCENT, activeforeground=ACCENT_DARK,
             bd=0, font=(self.font_family, 10),
         )
+        self._auto_var = tk.BooleanVar(value=bool(self.ui_state.get("autoDiscover", True)))
+        self._settings_menu = tk.Menu(
+            self, tearoff=0, bg=PANEL, fg=TEXT,
+            activebackground=ACCENT, activeforeground=ACCENT_DARK,
+            bd=0, font=(self.font_family, 10), selectcolor=ACCENT,
+        )
         self._render_all()
         self.bind("<Control-f>", self._focus_search)
         self.bind("<Control-r>", lambda _e: self._scan())
         self.bind("<F5>", lambda _e: self._scan())
         self.bind("<Control-n>", lambda _e: self._new_chat_selected())
         self.bind("<Escape>", self._escape)
+        self.bind("<Up>", lambda _e: self._move_selection(-1))
+        self.bind("<Down>", lambda _e: self._move_selection(1))
+        self.bind("<Return>", self._on_return)
         self.after(20, self._prime_cache)
         self.after(50, self._set_dark_titlebar)
-        self.after(80, self._scan)
-        self.after(120, self._poll_queue)
+        self.after(0, self._scan)
+        self.after(40, self._poll_queue)
         self.after(1500, self._stats_loop)
 
     # ------------------------------------------------------------------ setup
@@ -150,6 +167,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.k_badge = tkfont.Font(family=self.font_title, size=14, weight="bold")
         self.k_open = tkfont.Font(family=self.font_family, size=10, weight="bold")
         self.k_body = tkfont.Font(family=self.font_family, size=11)
+        self.k_avatar = tkfont.Font(family=self.font_family, size=11, weight="bold")
 
     def _valid_geometry(self, geom: str) -> bool:
         match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geom)
@@ -241,6 +259,21 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             command=self._scan,
         )
         self.refresh_btn.pack(side="left", padx=(0, 8))
+        self.settings_btn = ctk.CTkButton(
+            controls,
+            text="设置",
+            width=62,
+            height=32,
+            corner_radius=9,
+            font=self.f_small,
+            fg_color=PANEL,
+            hover_color=CARD_HOVER,
+            text_color=MUTED,
+            border_width=1,
+            border_color=BORDER,
+            command=self._open_settings,
+        )
+        self.settings_btn.pack(side="left", padx=(0, 8))
         self.add_btn = ctk.CTkButton(
             controls,
             text="＋ 添加工作区",
@@ -286,13 +319,14 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             scrollbar_button_hover_color=BORDER,
         )
         self.ws_scroll.grid(row=1, column=0, sticky="nsew", padx=9, pady=(0, 4))
-        ctk.CTkLabel(
+        self.side_hint = ctk.CTkLabel(
             sidebar,
-            text="自动记录 pi 会话所在的工作区",
+            text=self._hint_text(),
             font=self.f_tiny,
             text_color=DIM,
             anchor="w",
-        ).grid(row=2, column=0, sticky="w", padx=20, pady=(0, 13))
+        )
+        self.side_hint.grid(row=2, column=0, sticky="w", padx=20, pady=(0, 13))
 
         main = ctk.CTkFrame(body, fg_color=PANEL, corner_radius=18)
         main.grid(row=0, column=1, sticky="nsew")
@@ -306,13 +340,15 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
         head = ctk.CTkFrame(self.main_content, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
-        head.grid_columnconfigure(0, weight=1)
+        head.grid_columnconfigure(1, weight=1)
+        self.main_dot = tk.Frame(head, width=10, height=10, bg=ACCENT, bd=0)
+        self.main_dot.grid(row=0, column=0, sticky="w", padx=(0, 9))
         self.main_title = ctk.CTkLabel(head, text="", font=self.f_h1, text_color=TEXT, anchor="w")
-        self.main_title.grid(row=0, column=0, sticky="w")
+        self.main_title.grid(row=0, column=1, sticky="w")
         self.main_path = ctk.CTkLabel(head, text="", font=self.f_small, text_color=DIM, anchor="w")
-        self.main_path.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        self.main_path.grid(row=1, column=1, sticky="w", pady=(2, 0))
         self.main_meta = ctk.CTkLabel(head, text="", font=self.f_small, text_color=MUTED, anchor="w")
-        self.main_meta.grid(row=2, column=0, sticky="w", pady=(5, 0))
+        self.main_meta.grid(row=2, column=1, sticky="w", pady=(5, 0))
 
         actions = ctk.CTkFrame(self.main_content, fg_color="transparent")
         actions.grid(row=1, column=0, sticky="ew", padx=22, pady=(13, 0))
@@ -336,8 +372,11 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.btn_shortcut = self._outline_button(actions, "桌面快捷方式", self._shortcut_selected)
         self.btn_shortcut.pack(side="left", padx=(8, 0))
 
+        search_row = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        search_row.grid(row=2, column=0, sticky="ew", padx=22, pady=(13, 0))
+        search_row.grid_columnconfigure(0, weight=1)
         self.search = ctk.CTkEntry(
-            self.main_content,
+            search_row,
             placeholder_text="搜索对话（标题、模型）",
             height=34,
             corner_radius=9,
@@ -348,7 +387,29 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             placeholder_text_color=DIM,
             font=self.f_body,
         )
-        self.search.grid(row=2, column=0, sticky="ew", padx=22, pady=(13, 0))
+        self.search.grid(row=0, column=0, sticky="ew")
+        self.scope_var = tk.StringVar(value="全部工作区" if self.search_all else "本工作区")
+        self.scope = ctk.CTkSegmentedButton(
+            search_row,
+            values=["本工作区", "全部工作区"],
+            variable=self.scope_var,
+            command=self._on_scope,
+            font=self.f_small,
+            height=32,
+            width=168,
+            corner_radius=9,
+            fg_color=PANEL,
+            selected_color=CARD_HOVER,
+            selected_hover_color=CARD_HOVER,
+            unselected_color=PANEL,
+            unselected_hover_color=CARD,
+            text_color=TEXT,
+        )
+        self.scope.grid(row=0, column=1, padx=(8, 0))
+        self.search_count = ctk.CTkLabel(
+            search_row, text="", width=44, font=self.f_tiny, text_color=DIM, anchor="e",
+        )
+        self.search_count.grid(row=0, column=2, padx=(8, 0))
         self.search.bind("<KeyRelease>", self._schedule_filter)
         self.search.bind("<Escape>", self._escape)
 
@@ -425,7 +486,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         sessions = core.load_cached_sessions()
         if not sessions:
             return
-        workspaces, added = core.discover_workspaces(self.ui_state, sessions)
+        workspaces, added = core.discover_workspaces(self.ui_state, sessions, self._exists)
         if added:
             self._save_state(now=True)
         self.sessions = sessions
@@ -442,6 +503,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             self._save_state()
         self._cards_source = None
         self._render_all()
+        self._reveal_pending = True
+        self.after(0, self._reveal_selected)
         self._set_status(f"缓存 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话，正在刷新…")
 
     def _save_state(self, now: bool = False) -> None:
@@ -483,18 +546,26 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.refresh_btn.configure(state="disabled", text="扫描中")
         self.add_btn.configure(state="disabled")
         self._set_status("正在扫描会话…")
-        threading.Thread(target=self._scan_worker, daemon=True).start()
+        paths = [
+            str(item.get("path") or "")
+            for item in self.ui_state.get("workspaces", [])
+            if isinstance(item, dict)
+        ]
+        threading.Thread(target=self._scan_worker, args=(paths,), daemon=True).start()
 
     def _maybe_rescan(self) -> None:
         if self._scan_again:
             self._scan_again = False
             self.after(50, self._scan)
 
-    def _scan_worker(self) -> None:
+    def _scan_worker(self, paths: list[str]) -> None:
         try:
             sessions = core.scan_sessions()
             stats = core.pi_process_stats()
-            self.queue.put({"kind": "scan", "sessions": sessions, "stats": stats})
+            exists = core.existing_paths(paths + [s.cwd for s in sessions])
+            self.queue.put(
+                {"kind": "scan", "sessions": sessions, "stats": stats, "exists": exists}
+            )
         except Exception as exc:  # keep the UI alive on bad session files
             self.queue.put({"kind": "error", "error": str(exc)})
 
@@ -510,8 +581,10 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
                 except Exception:
                     self.report_callback_exception(*sys.exc_info())
         finally:
+            # Poll fast while a scan is in flight so its result is not stuck
+            # behind the idle cadence; drop back to 250ms otherwise.
             try:
-                self.after(250, self._poll_queue)
+                self.after(40 if self.scanning else 250, self._poll_queue)
             except tk.TclError:
                 pass
 
@@ -535,7 +608,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.refresh_btn.configure(state="normal", text="刷新")
         self.add_btn.configure(state="normal")
         sessions = item["sessions"]
-        workspaces, added = core.discover_workspaces(self.ui_state, sessions)
+        self._exists = item.get("exists") or {}
+        workspaces, added = core.discover_workspaces(self.ui_state, sessions, self._exists)
         if added:
             self._save_state(now=True)
         changed = sessions != self.sessions or (
@@ -549,11 +623,15 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
                 candidate = self.ui_state.get("lastSelected")
                 if candidate not in self.by_key:
                     candidate = self.workspaces[0].key if self.workspaces else None
+                if candidate != self.selected_key:
+                    self._reveal_pending = True
                 self.selected_key = candidate
                 if self.selected_key:
                     self.ui_state["lastSelected"] = self.selected_key
                     self._save_state()
             self._render_all()
+        if self._reveal_pending:
+            self._reveal_selected()
         self._set_stats(item.get("stats"))
         self._set_status(f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话")
         self._maybe_rescan()
@@ -610,9 +688,10 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         if render:
             self._apply_ws_selection()
             self._render_main()
+        self._reveal_ws_row(key)
 
     def _rediscover(self) -> None:
-        workspaces, added = core.discover_workspaces(self.ui_state, self.sessions)
+        workspaces, added = core.discover_workspaces(self.ui_state, self.sessions, self._exists)
         if added:
             self._save_state(now=True)
         self.workspaces = workspaces
@@ -688,6 +767,133 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.ui_state["openMode"] = "tab" if value == "标签页" else "window"
         self._save_state()
 
+    def _hint_text(self) -> str:
+        if self.ui_state.get("autoDiscover", True):
+            return "自动记录 pi 会话所在的工作区"
+        return "自动发现已关闭 · 可在「设置」中开启"
+
+    def _on_scope(self, value: str) -> None:
+        self.scope_var.set(value)
+        self.search_all = value == "全部工作区"
+        self.ui_state["searchAll"] = self.search_all
+        self._save_state()
+        self._render_sessions()
+
+    def _move_selection(self, delta: int) -> None:
+        if not self.workspaces:
+            return
+        keys = [ws.key for ws in self.workspaces]
+        try:
+            index = keys.index(self.selected_key)
+        except ValueError:
+            index = -1 if delta > 0 else len(keys)
+        index = max(0, min(index + delta, len(keys) - 1))
+        self._select(keys[index])
+        self._reveal_ws_row(keys[index])
+
+    def _reveal_ws_row(self, key: str) -> None:
+        entry = self._ws_rows.get(key)
+        if entry is None:
+            return
+        try:
+            canvas = self.ws_scroll._parent_canvas
+            self.update_idletasks()
+            content = max(1, self.ws_scroll.winfo_height())
+            view = canvas.winfo_height()
+            if view <= 40 or content <= view:
+                return
+            top = canvas.canvasy(0)
+            row_y = entry["frame"].winfo_y()
+            row_bottom = row_y + entry["frame"].winfo_height()
+            margin = 8
+            if row_y < top:
+                canvas.yview_moveto(max(0.0, (row_y - margin) / content))
+            elif row_bottom > top + view:
+                canvas.yview_moveto(max(0.0, (row_bottom - view + margin) / content))
+        except Exception:
+            pass
+
+    def _reveal_selected(self) -> None:
+        self._reveal_pending = False
+        if self.selected_key:
+            self._reveal_ws_row(self.selected_key)
+
+    def _first_result(self) -> core.Session | None:
+        for card in self._visible_cards:
+            if card.session is not None:
+                return card.session
+        return None
+
+    def _on_return(self, _event=None) -> None:
+        if self.search.get().strip():
+            session = self._first_result()
+            if session is not None:
+                self._open_session(session)
+            return
+        self._new_chat_selected()
+
+    def _fill_settings_menu(self) -> tk.Menu:
+        menu = self._settings_menu
+        menu.delete(0, "end")
+        self._auto_var.set(bool(self.ui_state.get("autoDiscover", True)))
+        menu.add_checkbutton(
+            label="自动发现工作区", variable=self._auto_var, command=self._on_autodiscover
+        )
+        menu.add_separator()
+        menu.add_command(label="打开状态目录", command=self._open_state_dir)
+        menu.add_command(label="查看错误日志", command=self._show_error_log)
+        menu.add_separator()
+        menu.add_command(
+            label=f"关于 {core.APP_NAME} {core.APP_VERSION}", command=self._about
+        )
+        return menu
+
+    def _open_settings(self) -> None:
+        menu = self._fill_settings_menu()
+        try:
+            x = self.settings_btn.winfo_rootx()
+            y = self.settings_btn.winfo_rooty() + self.settings_btn.winfo_height() + 2
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _on_autodiscover(self) -> None:
+        enabled = bool(self._auto_var.get())
+        self.ui_state["autoDiscover"] = enabled
+        self._save_state(now=True)
+        self.side_hint.configure(text=self._hint_text())
+        if enabled:
+            self._scan()
+        else:
+            self._rediscover()
+            self._render_all()
+        self._flash("已开启自动发现" if enabled else "已关闭自动发现")
+
+    def _open_state_dir(self) -> None:
+        try:
+            core.ensure_dirs()
+            core.open_path(core.STATE_DIR)
+        except Exception as exc:
+            messagebox.showerror("无法打开目录", str(exc), parent=self)
+
+    def _show_error_log(self) -> None:
+        if not ERROR_LOG.exists():
+            self._flash("暂无错误日志")
+            return
+        try:
+            core.open_path(ERROR_LOG)
+        except Exception as exc:
+            messagebox.showerror("无法打开日志", str(exc), parent=self)
+
+    def _about(self) -> None:
+        messagebox.showinfo(
+            f"关于 {core.APP_NAME}",
+            f"{core.APP_NAME} {core.APP_VERSION}\n\n"
+            "pi 会话工作区启动器（非官方）。\n"
+            "https://github.com/xiaozou-second/pi-workspaces",
+            parent=self,
+        )
+
     def _choose_directory(self, initial: str) -> str | None:
         handled, path = core.pick_directory(initial, "选择工作区文件夹")
         if handled:
@@ -722,6 +928,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.ui_state["lastSelected"] = key
         self._save_state(now=True)
         self.selected_key = key
+        self._reveal_pending = True
         self._scan()
 
     def _remove_selected(self) -> None:
@@ -818,11 +1025,21 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
     def _open_session(self, session: core.Session) -> None:
         ws = self.by_key.get(session.key)
-        if not ws:
-            self._select(session.key)
-            ws = self.by_key.get(session.key)
-        if ws:
-            self._launch(ws, session)
+        if ws is None:
+            self._launch_unlisted(session)
+            return
+        self._launch(ws, session)
+
+    def _launch_unlisted(self, session: core.Session) -> None:
+        """Open a global-search hit whose workspace is not in the sidebar."""
+        try:
+            core.launch(
+                session.cwd, session.path, self.ui_state.get("openMode", "tab")
+            )
+        except Exception as exc:
+            messagebox.showerror("无法打开对话", str(exc), parent=self)
+            return
+        self._flash(f"已打开「{core.base_name(session.cwd)}」")
 
     def _launch(self, ws: core.Workspace, session: core.Session | None, name: str | None = None) -> None:
         if not ws.exists:

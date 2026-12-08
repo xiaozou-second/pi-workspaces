@@ -12,6 +12,7 @@ core.STATE_PATH = Path(tmp) / "state.json"
 core.CACHE_PATH = Path(tmp) / "cache.json"
 
 import app
+from theme import MAX_SESSION_CARDS
 
 t0 = time.perf_counter()
 a = app.PiWorkspaces()
@@ -58,5 +59,37 @@ t = time.perf_counter()
 for _ in range(50):
     core.save_state(a.ui_state)
 print("state save (unchanged) ms", round((time.perf_counter() - t) * 1000 / 50, 2))
+
+t = time.perf_counter()
+for _ in range(10):
+    core.scan_sessions()
+print("session scan ms", round((time.perf_counter() - t) * 100, 1))
+
+t = time.perf_counter()
+for _ in range(10):
+    core.discover_workspaces(a.ui_state, a.sessions)
+print("discover ms", round((time.perf_counter() - t) * 100, 1))
+
+# First visit to a workspace builds its card widgets from scratch.
+for card in a._card_pool:
+    card.frame.destroy()
+a._card_pool.clear()
+a._session_cards.clear()
+a._cards_source = None
+a._cards_key = None
+biggest = max(a.workspaces, key=lambda ws: len(ws.sessions))
+a.selected_key = None
+t = time.perf_counter()
+a._select(biggest.key)
+print(
+    "cold first batch ms", round((time.perf_counter() - t) * 1000, 1),
+    len(a._card_pool), "of", len(biggest.sessions),
+)
+limit = min(len(biggest.sessions), MAX_SESSION_CARDS)
+deadline = time.time() + 5
+while len(a._card_pool) < limit and time.time() < deadline:
+    a.update()
+    time.sleep(0.002)
+print("cold full ms", round((time.perf_counter() - t) * 1000, 1), len(a._card_pool))
 
 a.destroy()

@@ -11,6 +11,7 @@ from theme import (
     BADGE,
     BORDER,
     CARD,
+    CARD_BATCH,
     CARD_HOVER,
     CHIP,
     CHIP_TEXT,
@@ -40,18 +41,18 @@ class _SessionCard:
 
     __slots__ = (
         "app", "frame", "badge", "title", "sub", "open_btn", "session",
-        "blob", "title_text", "meta_text", "title_key", "meta_key",
+        "title_text", "meta_text", "title_key", "meta_key", "badge_color",
         "packed", "hover",
     )
 
     def __init__(self, parent, app) -> None:
         self.app = app
         self.session = None
-        self.blob = ""
         self.title_text = ""
         self.meta_text = ""
         self.title_key = None
         self.meta_key = None
+        self.badge_color = ACCENT
         self.packed = False
         self.hover = False
 
@@ -100,15 +101,14 @@ class _SessionCard:
         if session is None:
             title_text = ""
             meta_text = ""
-            blob = ""
+            color = ACCENT
         else:
             title_text = session.title
-            meta_text = (
-                f"{core.pretty_when(session.updated)} · {session.messages} 条 · "
-                f"{session.model or '—'}"
-            )
-            blob = f"{session.title}\n{session.name or ''}\n{session.model or ''}".lower()
-        self.blob = blob
+            meta_text = self._meta_for(session)
+            color = self._badge_for(session)
+        if color != self.badge_color:
+            self.badge_color = color
+            self.badge.configure(fg=color)
         if title_text != self.title_text:
             self.title_text = title_text
             self.title_key = None
@@ -116,6 +116,25 @@ class _SessionCard:
             self.meta_text = meta_text
             self.meta_key = None
         self._fit()
+
+    def _meta_for(self, session: core.Session) -> str:
+        where = ""
+        ws = self.app.by_key.get(session.key)
+        if ws is not None:
+            if ws.key != self.app.selected_key:
+                where = f"{ws.name} · "
+        elif self.app.search_all:
+            where = f"{core.base_name(session.cwd)} · "
+        return (
+            f"{where}{core.pretty_when(session.updated)} · {session.messages} 条 · "
+            f"{session.model or '—'}"
+        )
+
+    def _badge_for(self, session: core.Session) -> str:
+        ws = self.app.by_key.get(session.key)
+        if ws is not None:
+            return core.workspace_color(ws.name)
+        return core.workspace_color(core.base_name(session.cwd))
 
     def _fit(self) -> None:
         """Elide to the current width, skipping unchanged width/text pairs."""
@@ -255,9 +274,16 @@ class RowsMixin:
 
         inner = tk.Frame(frame, bg=CARD)
         inner.pack(side="left", fill="both", expand=True, padx=(10, 9), pady=(8, 9))
+        inner.grid_columnconfigure(1, weight=1)
+
+        avatar = tk.Label(
+            inner, text="", font=self.k_avatar, width=2, height=1, bd=0,
+            bg=ACCENT, fg=ACCENT_DARK,
+        )
+        avatar.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 9))
 
         top = tk.Frame(inner, bg=CARD)
-        top.pack(fill="x")
+        top.grid(row=0, column=1, sticky="ew")
         top.grid_columnconfigure(0, weight=1)
 
         name = tk.Label(
@@ -273,12 +299,13 @@ class RowsMixin:
         path = tk.Label(
             inner, bg=CARD, fg=DIM, font=self.k_path, anchor="w", width=1,
         )
-        path.pack(fill="x", pady=(3, 0))
+        path.grid(row=1, column=1, sticky="ew", pady=(3, 0))
 
         entry = {
             "frame": frame,
             "bar": bar,
             "inner": inner,
+            "avatar": avatar,
             "top": top,
             "name": name,
             "count": count,
@@ -289,12 +316,14 @@ class RowsMixin:
             "count_text": "",
             "name_key": None,
             "path_key": None,
+            "initial": "",
+            "avatar_color": None,
             "selected": None,
             "hover": False,
             "painted": None,
         }
 
-        for widget in (frame, bar, inner, top, name, count, path):
+        for widget in (frame, bar, inner, avatar, top, name, count, path):
             widget.configure(cursor="hand2")
             widget.bind("<Button-1>", lambda _e, key=ws.key: self._select(key))
             widget.bind("<Double-Button-1>", lambda _e, key=ws.key: self._new_chat(key))
@@ -310,6 +339,15 @@ class RowsMixin:
         name_text = ("★ " if ws.pinned else "") + ws.name
         path_text = ("⚠ " if not ws.exists else "") + ws.path
         count_text = f"{len(ws.sessions)} 会话"
+
+        initial = core.workspace_initial(ws.name)
+        if initial != entry["initial"]:
+            entry["initial"] = initial
+            entry["avatar"].configure(text=initial)
+        color = core.workspace_color(ws.name)
+        if color != entry["avatar_color"]:
+            entry["avatar_color"] = color
+            entry["avatar"].configure(bg=color)
 
         if name_text != entry["name_text"]:
             entry["name_text"] = name_text
@@ -397,11 +435,15 @@ class RowsMixin:
     def _render_main(self) -> None:
         ws = self._selected()
         if ws is None:
+            self._cancel_card_grow()
+            self._card_target = None
+            self._visible_cards = []
             self.main_content.grid_remove()
             self.main_empty.grid()
             return
         self.main_empty.grid_remove()
         self.main_content.grid()
+        _cfg(self.main_dot, bg=core.workspace_color(ws.name))
         _cfg(self.main_title, text=ws.name)
         _cfg(self.main_path, text=core.short_path(ws.path, 80))
         meta = f"{len(ws.sessions)} 个对话 · 最近 {core.pretty_time(ws.last_used)}"
@@ -450,56 +492,108 @@ class RowsMixin:
     # ------------------------------------------------------------------- cards
 
     def _sync_session_cards(self, sessions: list[core.Session], reset: bool = False) -> None:
+        """Point the pool at `sessions`; the first batch builds inline.
+
+        Large workspaces build the remaining cards in small timer batches so a
+        click never blocks for the full 120-card layout.
+        """
+        self._cancel_card_grow()
+        self._card_target = sessions
+        self._cards_source = sessions
         limit = min(len(sessions), MAX_SESSION_CARDS)
-        while len(self._card_pool) < limit:
-            self._card_pool.append(_SessionCard(self.session_scroll, self))
-        for index in range(limit):
+        for index in range(min(len(self._card_pool), limit)):
             self._card_pool[index].set_session(sessions[index])
         for card in self._card_pool[limit:]:
             card.hide()
             card.set_session(None)
-        self._session_cards = {
-            sessions[index].path: self._card_pool[index] for index in range(limit)
-        }
-        self._cards_source = sessions
+        self._build_cards(limit)
         if reset:
             try:
                 self.session_scroll._parent_canvas.yview_moveto(0)
             except Exception:
                 pass
+        if len(self._card_pool) < limit:
+            self._card_after = self.after(16, self._grow_cards)
+
+    def _build_cards(self, limit: int) -> None:
+        sessions = self._card_target
+        start = len(self._card_pool)
+        for index in range(start, min(limit, start + CARD_BATCH)):
+            card = _SessionCard(self.session_scroll, self)
+            card.set_session(sessions[index])
+            self._card_pool.append(card)
+        self._index_cards(sessions)
+
+    def _index_cards(self, sessions: list[core.Session]) -> None:
+        limit = min(len(self._card_pool), len(sessions), MAX_SESSION_CARDS)
+        self._session_cards = {
+            sessions[index].path: self._card_pool[index]
+            for index in range(limit)
+        }
+
+    def _grow_cards(self) -> None:
+        self._card_after = None
+        sessions = self._card_target
+        if sessions is None or self._cards_source is not sessions:
+            return
+        limit = min(len(sessions), MAX_SESSION_CARDS)
+        if len(self._card_pool) >= limit:
+            return
+        self._build_cards(limit)
+        self._render_sessions()
+        if len(self._card_pool) < limit:
+            self._card_after = self.after(16, self._grow_cards)
+
+    def _cancel_card_grow(self) -> None:
+        if self._card_after is not None:
+            try:
+                self.after_cancel(self._card_after)
+            except Exception:
+                pass
+            self._card_after = None
+
+    def _view_for(self, ws: core.Workspace, query: str) -> list[core.Session]:
+        """Displayed sessions for the scope and query, cached for card growth."""
+        key = (ws.key, query, self.search_all, id(self.sessions), id(ws.sessions))
+        if key != self._view_key:
+            self._view_key = key
+            if query:
+                source = self.sessions if self.search_all else ws.sessions
+                self._view_list = [session for session in source if query in session.blob]
+            else:
+                self._view_list = ws.sessions
+        return self._view_list
 
     def _render_sessions(self) -> None:
         self._search_after = None
         ws = self._selected()
         if ws is None:
+            self._visible_cards = []
             return
-        if self._cards_source is not ws.sessions:
-            self._sync_session_cards(ws.sessions, reset=ws.key != self._cards_key)
-            self._cards_key = ws.key
         query = self.search.get().strip().lower()
+        sessions = self._view_for(ws, query)
+        if self._cards_source is not sessions:
+            self._sync_session_cards(sessions, reset=ws.key != self._cards_key)
+            self._cards_key = ws.key
+
         limit = len(self._session_cards)
-        matches = [not query or query in self._card_pool[i].blob for i in range(limit)]
-
-        for index, match in enumerate(matches):
-            if not match:
-                self._card_pool[index].hide()
-
         next_frame = None
         for index in range(limit - 1, -1, -1):
-            if matches[index]:
-                card = self._card_pool[index]
-                card.show(next_frame)
-                next_frame = card.frame
+            card = self._card_pool[index]
+            card.show(next_frame)
+            next_frame = card.frame
+        self._visible_cards = [self._card_pool[index] for index in range(limit)]
+        _cfg(self.search_count, text=f"{limit} 条" if query else "")
 
-        visible = sum(matches)
-        if visible == 0:
+        if limit == 0:
             if self._empty_label is None:
                 self._empty_label = tk.Label(
                     self.session_scroll, text="", bg=PANEL, fg=DIM,
-                    font=self.k_body, pady=24,
+                    font=self.k_body, pady=24, cursor="hand2",
                 )
+                self._empty_label.bind("<Button-1>", lambda _e: self._escape())
             self._empty_label.configure(
-                text="没有匹配的对话" if query else "还没有对话，点「新建对话」开始。"
+                text="没有匹配的对话 · 点击清除搜索" if query else "还没有对话，点「新建对话」开始。"
             )
             self._empty_label.pack(pady=10)
         elif self._empty_label is not None:

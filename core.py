@@ -18,9 +18,11 @@ import urllib.parse
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from functools import cached_property
 from pathlib import Path
 
 APP_NAME = "Pi Workspaces"
+APP_VERSION = "1.1.0"
 IS_WIN = sys.platform.startswith("win")
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
@@ -31,6 +33,11 @@ STATE_PATH = STATE_DIR / "state.json"
 CACHE_PATH = STATE_DIR / "sessions-cache.json"
 TAB_COLORS = ["#ff8fc7", "#7ee2b8", "#ffd479", "#7fd4ff", "#c9a7ff", "#ff9f7a"]
 _JSON_TEXT: dict[Path, str] = {}
+_PI_PATH: str | None = None
+_WT_PATH: str | None = None
+_TERMINAL_PATH: str | None = None
+_KIND_CACHE: dict[str, str] = {}
+_SCAN_CACHE: dict | None = None
 
 DEFAULT_STATE = {
     "workspaces": [],
@@ -38,6 +45,7 @@ DEFAULT_STATE = {
     "lastSelected": None,
     "openMode": "tab",
     "autoDiscover": True,
+    "searchAll": False,
     "geometry": None,
 }
 
@@ -157,6 +165,14 @@ def base_name(path: str) -> str:
     return path
 
 
+def workspace_initial(name: str) -> str:
+    """One-letter avatar text; names starting with dots keep their first letter."""
+    for ch in name.strip().lstrip(".\\/_ "):
+        if ch.isalnum():
+            return ch.upper()
+    return "π"
+
+
 def short_path(path: str, limit: int = 46) -> str:
     if len(path) <= limit:
         return path
@@ -271,9 +287,14 @@ class Session:
     messages: int
     size: int
 
-    @property
+    @cached_property
     def key(self) -> str:
         return norm_key(self.cwd)
+
+    @cached_property
+    def blob(self) -> str:
+        """Lowercased haystack for title/model search."""
+        return f"{self.title}\n{self.name}\n{self.model}".lower()
 
 
 def _session_files(sessions_dir: Path):
@@ -310,13 +331,21 @@ def _session_files(sessions_dir: Path):
                     yield Path(entry.path), st
 
 
+def _scan_cache() -> dict:
+    """Parsed session cache, kept in memory so scans skip re-reading the file."""
+    global _SCAN_CACHE
+    if _SCAN_CACHE is None:
+        raw = load_json(CACHE_PATH, {})
+        _SCAN_CACHE = raw if isinstance(raw, dict) else {}
+    return _SCAN_CACHE
+
+
 def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[Session]:
+    global _SCAN_CACHE
     sessions_dir = agent_dir / "sessions"
     if not sessions_dir.exists():
         return []
-    cache = load_json(CACHE_PATH, {}) if use_cache else {}
-    if not isinstance(cache, dict):
-        cache = {}
+    cache = _scan_cache() if use_cache else {}
     fresh: dict[str, dict] = {}
     result: list[Session] = []
     for path, st in _session_files(sessions_dir):
@@ -341,15 +370,14 @@ def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[S
             continue
     if use_cache and fresh != cache:
         save_json(CACHE_PATH, fresh, pretty=False)
+        _SCAN_CACHE = fresh
     result.sort(key=lambda s: s.updated, reverse=True)
     return result
 
 
 def load_cached_sessions() -> list[Session]:
     """Fast startup view from the last scan; a background scan replaces it."""
-    cache = load_json(CACHE_PATH, {})
-    if not isinstance(cache, dict):
-        return []
+    cache = _scan_cache()
     result: list[Session] = []
     for record in cache.values():
         data = record.get("data") if isinstance(record, dict) else None
@@ -381,7 +409,27 @@ class Workspace:
         return max(self.last_opened, latest)
 
 
-def discover_workspaces(state: dict, sessions: list[Session]) -> tuple[list[Workspace], int]:
+def existing_paths(paths) -> dict[str, bool]:
+    """Check folders in the scan worker; keys match Workspace.key."""
+    found: dict[str, bool] = {}
+    for path in paths:
+        if not path:
+            continue
+        key = norm_key(str(path))
+        if key in found:
+            continue
+        try:
+            found[key] = Path(path).exists()
+        except OSError:
+            found[key] = False
+    return found
+
+
+def discover_workspaces(
+    state: dict,
+    sessions: list[Session],
+    exists: dict[str, bool] | None = None,
+) -> tuple[list[Workspace], int]:
     by_key: dict[str, dict] = {}
     hidden = {norm_key(p) for p in state.get("hidden", []) if isinstance(p, str)}
     for ws in state.get("workspaces", []):
@@ -436,7 +484,10 @@ def discover_workspaces(state: dict, sessions: list[Session]) -> tuple[list[Work
                 pinned=data["pinned"],
                 last_opened=data["lastOpened"],
                 added=data["added"],
-                exists=Path(data["path"]).exists(),
+                exists=(
+                    exists.get(key, True) if exists is not None
+                    else Path(data["path"]).exists()
+                ),
                 sessions=ws_sessions,
             )
         )
@@ -540,11 +591,15 @@ def sh_quote(value: str) -> str:
 
 
 def wt_path() -> str | None:
+    global _WT_PATH
+    if _WT_PATH:
+        return _WT_PATH
     found = shutil.which("wt") or shutil.which("wt.exe")
-    if found:
-        return found
-    alias = LOCAL / "Microsoft" / "WindowsApps" / "wt.exe"
-    return str(alias) if alias.exists() else None
+    if not found:
+        alias = LOCAL / "Microsoft" / "WindowsApps" / "wt.exe"
+        found = str(alias) if alias.exists() else None
+    _WT_PATH = found
+    return found
 
 
 def workspace_color(name: str) -> str:
@@ -558,21 +613,27 @@ def quote(value: str) -> str:
 
 def pi_path() -> str:
     """Resolve pi so GUI-launched shortcuts do not need the shell PATH."""
+    global _PI_PATH
+    if _PI_PATH:
+        return _PI_PATH
     found = shutil.which("pi")
-    if found:
-        return found
-    for pattern in (
-        ".config/nvm/versions/node/*/bin/pi",
-        ".nvm/versions/node/*/bin/pi",
-        ".local/bin/pi",
-    ):
-        hits = list(Path.home().glob(pattern))
-        if hits:
-            return str(max(hits, key=lambda hit: hit.stat().st_mtime))
-    for path in (Path("/usr/local/bin/pi"), Path("/usr/bin/pi")):
-        if path.exists():
-            return str(path)
-    return "pi"
+    if not found:
+        for pattern in (
+            ".config/nvm/versions/node/*/bin/pi",
+            ".nvm/versions/node/*/bin/pi",
+            ".local/bin/pi",
+        ):
+            hits = list(Path.home().glob(pattern))
+            if hits:
+                found = str(max(hits, key=lambda hit: hit.stat().st_mtime))
+                break
+    if not found:
+        for path in (Path("/usr/local/bin/pi"), Path("/usr/bin/pi")):
+            if path.exists():
+                found = str(path)
+                break
+    _PI_PATH = found or "pi"
+    return _PI_PATH
 
 
 def build_pi_command(session_path: str | None = None, name: str | None = None) -> str:
@@ -670,11 +731,17 @@ def _link_names(path: str) -> list[str]:
 
 def terminal_kind(path: str) -> str:
     """Map wrappers and symlinks (x-terminal-emulator) back to a known terminal."""
+    cached = _KIND_CACHE.get(path)
+    if cached:
+        return cached
+    kind = Path(path).name
     for name in _link_names(path):
         base = name.replace(".wrapper", "")
         if base in TERMINALS:
-            return base
-    return Path(path).name
+            kind = base
+            break
+    _KIND_CACHE[path] = kind
+    return kind
 
 
 def _xfce_terminal_running() -> bool:
@@ -699,20 +766,27 @@ def _xfce_terminal_running() -> bool:
 
 def terminal_path() -> str | None:
     """$TERMINAL, then the desktop default, then the first installed terminal."""
+    global _TERMINAL_PATH
+    if _TERMINAL_PATH:
+        return _TERMINAL_PATH
     env = _existing_tool(os.environ.get("TERMINAL"))
     if env:
+        _TERMINAL_PATH = env
         return env
     if not IS_WIN:
         for detect in (_xfce_default_terminal, _gsettings_default_terminal, _kde_default_terminal):
             found = detect()
             if found:
+                _TERMINAL_PATH = found
                 return found
         found = _existing_tool("x-terminal-emulator")
         if found:
+            _TERMINAL_PATH = found
             return found
     for name in TERMINALS:
         found = shutil.which(name)
         if found:
+            _TERMINAL_PATH = found
             return found
     return None
 

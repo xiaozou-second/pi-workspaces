@@ -12,19 +12,25 @@ no VS Code required.
 
 - **Workspaces** — auto-imported from every `cwd` in `~/.pi/agent/sessions`,
   plus folders added with the picker (native GTK/KDE dialog via zenity, yad or
-  kdialog on Linux, with a Tk fallback). Removing a workspace only hides it;
-  session files are untouched.
+  kdialog on Linux, with a Tk fallback). Each row shows a colored initial, and
+  removing a workspace only hides it; session files are untouched.
 - **Conversations** — title (session name or first user message), relative date,
   message count and model, newest first. Search by title/model with a short
-  debounce.
+  debounce, either in the current workspace or across all of them.
+- **Global search** — the `本工作区 / 全部工作区` toggle widens the search to every
+  workspace; hits are tagged with their workspace and `Enter` opens the top one.
 - **Open** — starts `pi` in a terminal at the workspace folder, resumes a
   selected session with `pi --session <path>`, or creates a new **named**
   conversation with `pi --name`.
 - **Manage** — delete a conversation to the Recycle Bin / trash, reveal its
   file, copy its path or ID, pin/rename workspaces.
 - **Shortcuts** — `Ctrl+F` search, `Ctrl+N` new chat, `Ctrl+R` / `F5` refresh,
-  `Esc` clear search. Double-click a workspace for a new chat, or a conversation
-  to open it. Right-click for the full menu.
+  `Esc` clear search, `↑` / `↓` walk the workspace list, `Enter` open the top
+  match (or start a chat when the search box is empty). Double-click a
+  workspace for a new chat, or a conversation to open it. Right-click for the
+  full menu.
+- **Settings** — the header menu toggles auto-discovery, opens the state folder
+  and error log, and shows the version.
 - **Terminal tabs or windows** — toggle in the header; remembered. kitty,
   alacritty, wezterm and xterm have no CLI tabs, so they always open one
   window; xfce4-terminal gets a tab only when a window already exists (its
@@ -105,15 +111,19 @@ re-parsed on refresh.
 ## Performance
 
 - Sidebar rows are reconciled in place: selecting a workspace only repaints the
-  affected rows instead of rebuilding the list, so the list does not jitter or
-  reset its scroll position.
-- Session cards are pooled and reused across workspaces; search only
-  `pack`/`pack_forget`s matching cards.
+  affected rows instead of rebuilding the list. The selected row is scrolled
+  into view instead of resetting the sidebar to the top.
+- Session cards are pooled and reused across workspaces; a search swaps the
+  pool's backing list instead of re-creating widgets, and big workspaces fill
+  the pool in batches of 8 so the first click paints immediately.
 - Titles and paths are elided by pixel width (not character count), so long
   titles cannot push the layout around.
 - Search waits 120 ms; the initial UI is primed from `sessions-cache.json`
   while a background scan refreshes it. A refresh with no changes does not
   re-render.
+- Scans walk session folders with one `os.scandir` per folder, keep the parsed
+  cache in memory, and run workspace existence checks in the worker thread, so
+  a slow or disconnected drive cannot stall the UI.
 - State saves are debounced; `state.json` and `sessions-cache.json` are only
   rewritten when their content actually changes.
 - pi process stats read `/proc` on Linux and use the Win32 process API on
@@ -123,7 +133,7 @@ re-parsed on refresh.
 ## Development
 
 ```bash
-python test_app.py   # selection reuse, search, deletion, IO dedupe, empty state
+python test_app.py   # selection reuse, search scopes, keyboard, settings, delete, IO, empty state
 python bench.py      # startup, selection, filtering and IO timings
 ```
 

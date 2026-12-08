@@ -36,6 +36,7 @@ FONT_FALLBACKS = (
 )
 TITLE_FALLBACKS = FONT_FALLBACKS
 MAX_SESSION_CARDS = 120
+CARD_BATCH = 8
 
 
 def elide(font: tkfont.Font, text: str, width: int) -> str:

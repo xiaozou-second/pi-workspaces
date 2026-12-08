@@ -16,17 +16,57 @@ core.CACHE_PATH = Path(tmp) / "cache.json"
 
 import app
 
+from theme import CARD_BATCH, MAX_SESSION_CARDS
+
 a = app.PiWorkspaces()
-a.withdraw()
+a.geometry("1200x780+3000+3000")
+a.update()
 deadline = time.time() + 8
-while time.time() < deadline and not a.workspaces:
+while time.time() < deadline and (not a.workspaces or a.scanning):
     a.update()
     time.sleep(0.02)
 assert a.workspaces, "workspaces"
+assert a._exists, "existence map"
 ws = max(a.workspaces, key=lambda item: len(item.sessions))
 a._select(ws.key)
 a.update()
 assert a._session_cards, "cards"
+
+
+def drain_cards(target):
+    limit = min(len(target), MAX_SESSION_CARDS)
+    deadline = time.time() + 5
+    while len(a._card_pool) < limit and time.time() < deadline:
+        a.update()
+        time.sleep(0.005)
+    assert len(a._card_pool) == limit, (len(a._card_pool), limit)
+
+
+# A fresh click must build only one batch inline; timers fill the rest.
+for card in a._card_pool:
+    card.frame.destroy()
+a._card_pool.clear()
+a._session_cards.clear()
+a._cards_source = None
+a._cards_key = None
+a.selected_key = None
+a._select(ws.key)
+expected = min(len(ws.sessions), MAX_SESSION_CARDS)
+assert len(a._card_pool) == min(expected, CARD_BATCH), f"first batch {len(a._card_pool)}"
+
+# Switching away mid-growth drops the remaining batches.
+small = min(a.workspaces, key=lambda item: len(item.sessions))
+a._select(small.key)
+assert a._card_after is None and a._card_target is small.sessions
+pooled = len(a._card_pool)
+for _ in range(5):
+    a.update()
+    time.sleep(0.01)
+assert len(a._card_pool) == pooled, "growth continued after switch"
+a._select(ws.key)
+drain_cards(ws.sessions)
+assert len(a._session_cards) == expected, (len(a._session_cards), expected)
+print("progressive cards ok", CARD_BATCH, "->", expected)
 
 # Selection must reuse row widgets instead of rebuilding the sidebar.
 row_frames = {key: id(entry["frame"]) for key, entry in a._ws_rows.items()}
@@ -39,15 +79,19 @@ a.update()
 assert {key: id(entry["frame"]) for key, entry in a._ws_rows.items()} == row_frames, "rows rebuilt"
 assert next(iter(a._session_cards.values())) is first_card, "card pool not reused"
 
-# Selecting a row must not move rows or reset the sidebar scroll position.
+# Selecting a row must not move rows, and must reveal the selected one.
 positions = {key: (entry["frame"].winfo_y(), entry["frame"].winfo_width()) for key, entry in a._ws_rows.items()}
 a.ws_scroll._parent_canvas.yview_moveto(0.35)
 a.update()
-view = a.ws_scroll._parent_canvas.yview()
-a._select(other.key)
+last = a.workspaces[-1]
+a._select(last.key)
 a.update()
 assert {key: (entry["frame"].winfo_y(), entry["frame"].winfo_width()) for key, entry in a._ws_rows.items()} == positions, "rows moved"
-assert a.ws_scroll._parent_canvas.yview() == view, "sidebar scrolled"
+canvas = a.ws_scroll._parent_canvas
+row = a._ws_rows[last.key]["frame"]
+top = canvas.canvasy(0)
+assert row.winfo_y() >= top - 1, "selection above viewport"
+assert row.winfo_y() + row.winfo_height() <= top + canvas.winfo_height() + 1, "selection below viewport"
 a._select(ws.key)
 a.update()
 print("selection reuse ok", len(row_frames), "rows", len(a._session_cards), "cards")
@@ -71,6 +115,61 @@ assert a._empty_label is not None and a._empty_label.winfo_manager()
 a.search.delete(0, "end")
 a._render_sessions()
 a.update()
+
+# Global scope searches every workspace and tags each card with its owner.
+other = next(item for item in a.workspaces if item.key != ws.key and item.sessions)
+target = other.sessions[0]
+probe_query = target.title[:6]
+a.search.insert(0, probe_query)
+a._on_scope("全部工作区")
+a.update()
+assert a.search_all
+hit = next(
+    (c for c in a._visible_cards if c.session is not None and c.session.path == target.path),
+    None,
+)
+assert hit is not None, f"global miss for {probe_query!r}"
+assert other.name in hit.meta_text, hit.meta_text
+assert a._first_result() is not None
+assert a.search_count.cget("text").endswith("条")
+a._on_scope("本工作区")
+a.update()
+assert not a.search_all
+assert all(c.session.key == ws.key for c in a._visible_cards if c.session), "scope leak"
+a.search.delete(0, "end")
+a._render_sessions()
+a.update()
+print("global search ok")
+
+# Hits from workspaces missing from the sidebar still open and stay labelled.
+ghost_path = str(Path(tmp) / "ghost-workspace")
+ghost = core.Session(
+    path=str(Path(tmp) / "ghost.jsonl"), id="ghost", cwd=ghost_path,
+    title="ghost chat", name="", model="m", created=0, updated=time.time(),
+    messages=1, size=1,
+)
+a.sessions.append(ghost)
+a.search.insert(0, "ghost chat")
+a._on_scope("全部工作区")
+a.update()
+ghost_card = next(c for c in a._visible_cards if c.session is ghost)
+assert "ghost-workspace" in ghost_card.meta_text, ghost_card.meta_text
+assert a._first_result() is not None
+a._on_scope("本工作区")
+a.search.delete(0, "end")
+a._render_sessions()
+a.sessions.remove(ghost)
+a.update()
+print("unlisted hits ok")
+
+# Arrow keys walk the sidebar selection.
+a._select(a.workspaces[0].key)
+a.update()
+a._move_selection(1)
+assert a.selected_key == a.workspaces[1].key
+a._move_selection(-1)
+assert a.selected_key == a.workspaces[0].key
+print("keyboard nav ok")
 
 fake = Path(tmp) / "fake.jsonl"
 fake.write_text(json.dumps({"type": "session", "id": "fake", "cwd": str(ws.path), "timestamp": "2026-12-07T00:00:00Z"}) + "\n")
@@ -101,6 +200,30 @@ walked = {str(p) for p, _ in core._session_files(sessions_root)}
 assert walked == expected, f"walk mismatch {len(walked)} vs {len(expected)}"
 print("scan walk ok", len(walked))
 
+# The parsed scan cache stays in memory; repeat scans must not re-read the file.
+core._SCAN_CACHE = None
+core.scan_sessions()
+reloaded = []
+real_load = core.load_json
+core.load_json = lambda path, default: (reloaded.append(path), real_load(path, default))[1]
+try:
+    core.scan_sessions()
+finally:
+    core.load_json = real_load
+assert core.CACHE_PATH not in reloaded, "scan cache re-read"
+print("scan cache ok")
+
+# Folder checks run in the scan worker; discover must honor the passed map.
+missing = str(Path(tmp) / "missing-workspace")
+found = core.existing_paths([missing, str(Path(tmp))])
+assert found[core.norm_key(missing)] is False
+assert found[core.norm_key(str(Path(tmp)))] is True
+probe_state = {"workspaces": [{"path": missing}], "hidden": [], "autoDiscover": False}
+by_map, _ = core.discover_workspaces(probe_state, [], found)
+by_stat, _ = core.discover_workspaces(probe_state, [])
+assert by_map[0].exists is False and by_stat[0].exists is False
+print("existence map ok")
+
 # Never schedule more than one queue poller; each queued item used to add one.
 def poll_chains() -> int:
     ids = a.tk.splitlist(a.tk.call("after", "info"))
@@ -130,6 +253,82 @@ finally:
     tk.Misc.configure = real_configure
 assert not configured, f"{len(configured)} redundant configures"
 print("render dedupe ok")
+
+# Launch helpers resolve pi/terminal once per process; both sit behind slow
+# PATH globs and desktop-settings subprocesses.
+which_calls = []
+real_which = core.shutil.which
+core._PI_PATH = None
+
+def counting_which(name):
+    which_calls.append(name)
+    return real_which(name)
+
+core.shutil.which = counting_which
+try:
+    core.pi_path()
+    resolved = len(which_calls)
+    core.pi_path()
+    assert len(which_calls) == resolved, "pi path not cached"
+finally:
+    core.shutil.which = real_which
+    core._PI_PATH = None
+
+core._KIND_CACHE.clear()
+link_calls = []
+real_links = core._link_names
+core._link_names = lambda path: (link_calls.append(path), ["x-terminal-emulator", "kitty"])[1]
+try:
+    assert core.terminal_kind("/usr/bin/x-terminal-emulator") == "kitty"
+    assert core.terminal_kind("/usr/bin/x-terminal-emulator") == "kitty"
+    assert len(link_calls) == 1, "terminal kind not cached"
+finally:
+    core._link_names = real_links
+    core._KIND_CACHE.clear()
+print("launch cache ok")
+
+# Session.key normalizes cwd once; grouping and lookups reuse the result.
+fields = ("path", "id", "cwd", "title", "name", "model", "created", "updated", "messages", "size")
+probe = core.Session(**{name: getattr(a.sessions[0], name) for name in fields})
+normalized = []
+real_norm = core.norm_key
+core.norm_key = lambda path: (normalized.append(path), real_norm(path))[1]
+try:
+    first, second = probe.key, probe.key
+finally:
+    core.norm_key = real_norm
+assert first == second and len(normalized) == 1, f"key normalized {len(normalized)}x"
+assert probe.blob == f"{probe.title}\n{probe.name}\n{probe.model}".lower()
+print("session key cache ok")
+
+for name, initial in ((".pi", "P"), ("E 盘", "E"), ("数据结构", "数"), ("---", "π")):
+    assert core.workspace_initial(name) == initial, name
+row = next(iter(a._ws_rows.values()))
+assert row["avatar"].cget("text")
+assert row["avatar_color"] == core.workspace_color(row["ws"].name)
+print("avatars ok")
+
+# Settings toggle auto-discovery and persist it.
+menu = a._fill_settings_menu()
+labels = [
+    menu.entrycget(i, "label")
+    for i in range(menu.index("end") + 1)
+    if menu.type(i) != "separator"
+]
+assert any("自动发现工作区" in label for label in labels), labels
+assert any(label.startswith("关于") for label in labels), labels
+boot_disc = a.ui_state.get("autoDiscover", True)
+a._auto_var.set(not boot_disc)
+a._on_autodiscover()
+assert a.ui_state["autoDiscover"] is (not boot_disc)
+a._auto_var.set(boot_disc)
+a._on_autodiscover()
+deadline = time.time() + 5
+while a.scanning and time.time() < deadline:
+    a.update()
+    time.sleep(0.01)
+assert a.ui_state["autoDiscover"] is boot_disc
+print("settings ok")
 
 assert "--name" in core.build_pi_command(None, "named chat")
 print("command ok", core.build_pi_command(None, "named chat"))
