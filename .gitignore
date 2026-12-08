@@ -8,3 +8,8 @@ venv/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# launcher runtime data (kept in XDG_DATA_HOME / LOCALAPPDATA)
+state.json
+sessions-cache.json
+error.log
