@@ -689,10 +689,18 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.ui_state["openMode"] = "tab" if value == "标签页" else "window"
         self._save_state()
 
+    def _choose_directory(self, initial: str) -> str | None:
+        handled, path = core.pick_directory(initial, "选择工作区文件夹")
+        if handled:
+            return path
+        return filedialog.askdirectory(
+            parent=self, title="选择工作区文件夹", initialdir=initial
+        ) or None
+
     def _add_workspace(self) -> None:
         ws = self._selected()
         initial = ws.path if ws else str(Path.home())
-        path = filedialog.askdirectory(parent=self, title="选择工作区文件夹", initialdir=initial)
+        path = self._choose_directory(initial)
         if not path:
             return
         path = os.path.abspath(path)

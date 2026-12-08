@@ -432,6 +432,44 @@ def discover_workspaces(state: dict, sessions: list[Session]) -> tuple[list[Work
     return workspaces, added
 
 
+def _run_picker(args: list[str]) -> tuple[bool, str | None]:
+    """Run a native folder picker; (False, None) means it is not available."""
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, errors="replace")
+    except OSError:
+        return False, None
+    if proc.returncode == 0:
+        return True, proc.stdout.strip() or None
+    if proc.returncode == 1:
+        return True, None
+    return False, None
+
+
+def pick_directory(initial: str, title: str) -> tuple[bool, str | None]:
+    """Native folder chooser; (False, None) tells the caller to use tkinter."""
+    if IS_WIN:
+        return False, None
+    start = Path(initial).expanduser()
+    if not start.is_dir():
+        start = Path.home()
+    start_arg = str(start).rstrip(os.sep) + os.sep
+    pickers = (
+        ("zenity", ["--file-selection", "--directory", "--modal",
+                    f"--title={title}", f"--filename={start_arg}"]),
+        ("yad", ["--file", "--directory", "--modal",
+                 f"--title={title}", f"--filename={start_arg}"]),
+        ("kdialog", ["--getexistingdirectory", str(start), "--title", title]),
+    )
+    for tool, extra in pickers:
+        found = shutil.which(tool)
+        if not found:
+            continue
+        handled, path = _run_picker([found, *extra])
+        if handled:
+            return True, path
+    return False, None
+
+
 def desktop_dir() -> Path:
     if IS_WIN:
         candidates = []

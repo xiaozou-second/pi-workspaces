@@ -11,7 +11,8 @@ no VS Code required.
 ## Features
 
 - **Workspaces** — auto-imported from every `cwd` in `~/.pi/agent/sessions`,
-  plus folders added with the picker. Removing a workspace only hides it;
+  plus folders added with the picker (native GTK/KDE dialog via zenity, yad or
+  kdialog on Linux, with a Tk fallback). Removing a workspace only hides it;
   session files are untouched.
 - **Conversations** — title (session name or first user message), relative date,
   message count and model, newest first. Search by title/model with a short
