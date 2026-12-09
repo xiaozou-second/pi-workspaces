@@ -333,6 +333,8 @@ assert row["frame"].itemcget(row["avatar_text"], "text")
 assert row["avatar_color"] == core.workspace_color(row["ws"].name)
 shown = row["frame"].itemcget(row["name"], "text")
 assert shown and row["name_text"].startswith(shown.rstrip("…"))
+# Context menus open on release; X11 would otherwise activate the first item.
+assert row["frame"].bind("<ButtonRelease-3>") and not row["frame"].bind("<Button-3>")
 assert row["frame"].itemcget(row["chip_text"], "text") == f"{len(row['ws'].sessions)} 会话"
 print("avatars ok")
 
@@ -340,6 +342,7 @@ print("avatars ok")
 # in place instead of reconfiguring five child widgets.
 card = next(iter(a._session_cards.values()))
 assert isinstance(card.frame, tk.Canvas)
+assert card.frame.bind("<ButtonRelease-3>") and not card.frame.bind("<Button-3>")
 shown = card.frame.itemcget(card.title_item, "text")
 assert shown and card.title_text.startswith(shown.rstrip("…"))
 card.frame.event_generate("<Enter>")

@@ -153,7 +153,9 @@ class _SessionCard:
         )
 
         canvas.bind("<Button-1>", lambda _e: self._open())
-        canvas.bind("<Button-3>", lambda e: self._menu(e))
+        # Pop on release: X11 Tk also sends the release to the menu, which
+        # would immediately activate the first item under the pointer.
+        canvas.bind("<ButtonRelease-3>", lambda e: self._menu(e))
         canvas.bind("<Enter>", lambda _e: self._paint(True))
         canvas.bind("<Leave>", lambda _e: self._paint(False))
         canvas.bind("<Configure>", lambda _e: self._draw())
@@ -426,7 +428,9 @@ class RowsMixin:
 
         frame.bind("<Button-1>", lambda _e, key=ws.key: self._select(key))
         frame.bind("<Double-Button-1>", lambda _e, key=ws.key: self._new_chat(key))
-        frame.bind("<Button-3>", lambda e, key=ws.key: self._workspace_menu(e, key))
+        frame.bind(
+            "<ButtonRelease-3>", lambda e, key=ws.key: self._workspace_menu(e, key)
+        )
         frame.bind("<Enter>", lambda _e, item=entry: self._ws_hover(item, True))
         frame.bind("<Leave>", lambda _e, item=entry: self._ws_hover(item, False))
         frame.bind("<Configure>", lambda _e, item=entry: self._draw_ws(item))
