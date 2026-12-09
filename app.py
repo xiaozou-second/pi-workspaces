@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
 
 from rows import RowsMixin
+from scroller import ScrollArea
 from theme import (
     ACCENT,
     ACCENT_DARK,
@@ -94,6 +95,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._view_key = None
         self._view_list: list[core.Session] = []
         self._visible_cards: list = []
+        self._group_labels: dict[str, tk.Label] = {}
+        self._groups_key: tuple | None = None
         self.search_all = bool(self.ui_state.get("searchAll"))
         self._ws_rows: dict[str, dict] = {}
         self._ws_order: list[str] = []
@@ -163,10 +166,11 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.k_count = tkfont.Font(family=self.font_family, size=9)
         self.k_path = tkfont.Font(family=self.font_family, size=9)
         self.k_title = tkfont.Font(family=self.font_family, size=12, weight="bold")
-        self.k_sub = tkfont.Font(family=self.font_family, size=9)
+        self.k_sub = tkfont.Font(family=self.font_family, size=10)
         self.k_badge = tkfont.Font(family=self.font_title, size=14, weight="bold")
         self.k_open = tkfont.Font(family=self.font_family, size=10, weight="bold")
         self.k_body = tkfont.Font(family=self.font_family, size=11)
+        self.k_group = tkfont.Font(family=self.font_family, size=9, weight="bold")
         self.k_avatar = tkfont.Font(family=self.font_family, size=11, weight="bold")
 
     def _valid_geometry(self, geom: str) -> bool:
@@ -311,13 +315,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         )
         self.ws_count.grid(row=0, column=1, sticky="e")
 
-        self.ws_scroll = ctk.CTkScrollableFrame(
-            sidebar,
-            fg_color="transparent",
-            corner_radius=0,
-            scrollbar_button_color=CARD,
-            scrollbar_button_hover_color=BORDER,
-        )
+        self.ws_scroll = ScrollArea(sidebar, bg=PANEL)
         self.ws_scroll.grid(row=1, column=0, sticky="nsew", padx=9, pady=(0, 4))
         self.side_hint = ctk.CTkLabel(
             sidebar,
@@ -412,14 +410,14 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.search_count.grid(row=0, column=2, padx=(8, 0))
         self.search.bind("<KeyRelease>", self._schedule_filter)
         self.search.bind("<Escape>", self._escape)
-
-        self.session_scroll = ctk.CTkScrollableFrame(
-            self.main_content,
-            fg_color="transparent",
-            corner_radius=0,
-            scrollbar_button_color=CARD,
-            scrollbar_button_hover_color=BORDER,
+        self.search.bind(
+            "<FocusIn>", lambda _e: self.search.configure(border_color=ACCENT)
         )
+        self.search.bind(
+            "<FocusOut>", lambda _e: self.search.configure(border_color=BORDER)
+        )
+
+        self.session_scroll = ScrollArea(self.main_content, bg=PANEL)
         self.session_scroll.grid(row=3, column=0, sticky="nsew", padx=14, pady=(10, 14))
 
         self.main_empty = ctk.CTkFrame(main, fg_color="transparent")

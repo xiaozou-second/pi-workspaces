@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 import tkinter.font as tkfont
 
@@ -37,6 +38,27 @@ FONT_FALLBACKS = (
 TITLE_FALLBACKS = FONT_FALLBACKS
 MAX_SESSION_CARDS = 120
 CARD_BATCH = 8
+
+
+def round_points(x1: float, y1: float, x2: float, y2: float, radius: float,
+                 steps: int = 4) -> list[float]:
+    """Smooth polygon points for a rounded rectangle (Tk canvas has no radius)."""
+    radius = max(0.0, min(radius, (x2 - x1) / 2, (y2 - y1) / 2))
+    if radius < 0.5:
+        return [x1, y1, x2, y1, x2, y2, x1, y2]
+    quarter = math.pi / 2
+    corners = (
+        (x1 + radius, y1 + radius, math.pi),
+        (x2 - radius, y1 + radius, 1.5 * math.pi),
+        (x2 - radius, y2 - radius, 0.0),
+        (x1 + radius, y2 - radius, 0.5 * math.pi),
+    )
+    points: list[float] = []
+    for cx, cy, start in corners:
+        for step in range(steps + 1):
+            angle = start + quarter * step / steps
+            points += [cx + radius * math.cos(angle), cy + radius * math.sin(angle)]
+    return points
 
 
 def elide(font: tkfont.Font, text: str, width: int) -> str:

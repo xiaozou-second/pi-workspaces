@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
+from datetime import date
 
 import core
 from theme import (
@@ -26,6 +28,7 @@ from theme import (
     TEXT,
     elide,
     elide_middle,
+    round_points,
 )
 
 
@@ -36,13 +39,80 @@ def _cfg(widget, **options) -> None:
         widget.configure(**changed)
 
 
+_CARD_PAD = 10
+_CARD_GAP = 1
+_PILL_INSET = 14
+_RADIUS = 12
+_WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def _group_for(ts: float) -> str:
+    days = (date.today() - date.fromtimestamp(ts)).days
+    if days <= 0:
+        return "今天"
+    if days == 1:
+        return "昨天"
+    if days < 7:
+        return "本周"
+    return "更早"
+
+
+def _clock(ts: float, group: str) -> str:
+    """Date caption for a card; the group header already names the day."""
+    when = time.localtime(ts)
+    if group in ("今天", "昨天"):
+        return time.strftime("%H:%M", when)
+    if group == "本周":
+        return f"{_WEEKDAYS[when.tm_wday]} {time.strftime('%H:%M', when)}"
+    if when.tm_year == date.today().year:
+        return time.strftime("%m-%d", when)
+    return time.strftime("%Y-%m-%d", when)
+
+
+def _round(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
+           radius: float, **options) -> int:
+    return canvas.create_polygon(
+        round_points(x1, y1, x2, y2, radius),
+        smooth=True, splinesteps=3, **options,
+    )
+
+
+def _reshape(canvas: tk.Canvas, item: int, x1: float, y1: float, x2: float,
+             y2: float, radius: float) -> None:
+    canvas.coords(item, *round_points(x1, y1, x2, y2, radius))
+
+
+def _card_box(app) -> dict:
+    """Card metrics from font linespaces so layout follows the desktop DPI."""
+    box = getattr(app, "_card_box_cache", None)
+    if box is None:
+        title_h = app.k_title.metrics("linespace") + 4
+        sub_h = app.k_sub.metrics("linespace") + 4
+        box = {
+            "inner": 2 + _CARD_PAD * 2 + title_h + _CARD_GAP + sub_h,
+            "title_y": 1 + _CARD_PAD + title_h / 2,
+            "sub_y": 1 + _CARD_PAD + title_h + _CARD_GAP + sub_h / 2,
+            "badge_w": max(30, app.k_badge.measure("ππ")),
+            "badge_h": app.k_badge.metrics("linespace") + 4,
+            "pill_w": app.k_open.measure("打开") + 24,
+            "pill_h": app.k_open.metrics("linespace") + 8,
+        }
+        app._card_box_cache = box
+    return box
+
+
 class _SessionCard:
-    """One reusable session card; text and callbacks are updated in place."""
+    """One reusable session card drawn on a single canvas.
+
+    A canvas plus five items replaces the five widgets the card used to be:
+    creating and laying out Tk labels dominates a fresh workspace click, while
+    canvas items cost a fraction of that on both X11 and Windows.
+    """
 
     __slots__ = (
-        "app", "frame", "badge", "title", "sub", "open_btn", "session",
-        "title_text", "meta_text", "title_key", "meta_key", "badge_color",
-        "packed", "hover",
+        "app", "frame", "session", "title_text", "meta_text", "badge_color",
+        "packed", "painted", "box", "width", "text_w", "drawn", "card_item",
+        "badge_box", "badge_item", "title_item", "sub_item", "pill", "pill_item",
     )
 
     def __init__(self, parent, app) -> None:
@@ -50,49 +120,44 @@ class _SessionCard:
         self.session = None
         self.title_text = ""
         self.meta_text = ""
-        self.title_key = None
-        self.meta_key = None
         self.badge_color = ACCENT
         self.packed = False
-        self.hover = False
+        self.painted = None
+        self.drawn = None
+        self.width = 0
+        self.text_w = 0
+        self.box = _card_box(app)
 
-        self.frame = tk.Frame(
-            parent, bg=CARD, bd=0, highlightthickness=1, highlightbackground=BORDER
+        canvas = tk.Canvas(
+            parent, bg=PANEL, bd=0, highlightthickness=0,
+            height=self.box["inner"], cursor="hand2",
         )
-        self.frame.grid_columnconfigure(1, weight=1)
-
-        self.badge = tk.Label(
-            self.frame, text="π", bg=BADGE, fg=ACCENT, font=app.k_badge,
-            width=2, height=1,
+        self.frame = canvas
+        self.card_item = _round(
+            canvas, 0.5, 0.5, 100, 100, _RADIUS,
+            fill=CARD, outline=BORDER, width=1,
         )
-        self.badge.grid(row=0, column=0, rowspan=2, padx=(11, 11), pady=10)
-
-        self.title = tk.Label(
-            self.frame, bg=CARD, fg=TEXT, font=app.k_title, anchor="w",
-            width=1,
+        self.badge_box = _round(canvas, 0, 0, 0, 0, 9, fill=BADGE, outline="")
+        self.badge_item = canvas.create_text(
+            0, 0, text="π", font=app.k_badge, fill=ACCENT
         )
-        self.title.grid(row=0, column=1, sticky="ew", pady=(10, 0))
-
-        self.sub = tk.Label(
-            self.frame, bg=CARD, fg=DIM, font=app.k_sub, anchor="w", width=1,
+        self.title_item = canvas.create_text(
+            0, 0, text="", font=app.k_title, fill=TEXT, anchor="w"
         )
-        self.sub.grid(row=1, column=1, sticky="ew", pady=(1, 10))
-
-        self.open_btn = tk.Label(
-            self.frame, text="打开", bg=CARD, fg=MUTED, font=app.k_open,
-            padx=11, pady=3, highlightthickness=1,
-            highlightbackground=PILL_BORDER,
+        self.sub_item = canvas.create_text(
+            0, 0, text="", font=app.k_sub, fill=DIM, anchor="w"
         )
-        self.open_btn.grid(row=0, column=2, rowspan=2, padx=(10, 12))
+        self.pill = _round(canvas, 0, 0, 0, 0, 19, fill=CARD, outline=PILL_BORDER)
+        self.pill_item = canvas.create_text(
+            0, 0, text="打开", font=app.k_open, fill=MUTED
+        )
 
-        for widget in (self.frame, self.badge, self.title, self.sub, self.open_btn):
-            widget.configure(cursor="hand2")
-            widget.bind("<Button-1>", lambda _e: self._open())
-            widget.bind("<Button-3>", lambda e: self._menu(e))
-            widget.bind("<Enter>", lambda _e: self._paint(True))
-            widget.bind("<Leave>", lambda e: self._leave(e))
-        self.title.bind("<Configure>", lambda _e: self._fit())
-        self.sub.bind("<Configure>", lambda _e: self._fit())
+        canvas.bind("<Button-1>", lambda _e: self._open())
+        canvas.bind("<Button-3>", lambda e: self._menu(e))
+        canvas.bind("<Enter>", lambda _e: self._paint(True))
+        canvas.bind("<Leave>", lambda _e: self._paint(False))
+        canvas.bind("<Configure>", lambda _e: self._draw())
+        self._layout()
 
     # ------------------------------------------------------------------ state
 
@@ -106,16 +171,18 @@ class _SessionCard:
             title_text = session.title
             meta_text = self._meta_for(session)
             color = self._badge_for(session)
+        changed = False
         if color != self.badge_color:
             self.badge_color = color
-            self.badge.configure(fg=color)
+            self.frame.itemconfigure(self.badge_item, fill=color)
         if title_text != self.title_text:
             self.title_text = title_text
-            self.title_key = None
+            changed = True
         if meta_text != self.meta_text:
             self.meta_text = meta_text
-            self.meta_key = None
-        self._fit()
+            changed = True
+        if changed:
+            self._draw()
 
     def _meta_for(self, session: core.Session) -> str:
         where = ""
@@ -125,9 +192,9 @@ class _SessionCard:
                 where = f"{ws.name} · "
         elif self.app.search_all:
             where = f"{core.base_name(session.cwd)} · "
+        clock = _clock(session.updated, _group_for(session.updated))
         return (
-            f"{where}{core.pretty_when(session.updated)} · {session.messages} 条 · "
-            f"{session.model or '—'}"
+            f"{where}{clock} · {session.messages} 条 · {session.model or '—'}"
         )
 
     def _badge_for(self, session: core.Session) -> str:
@@ -136,29 +203,59 @@ class _SessionCard:
             return core.workspace_color(ws.name)
         return core.workspace_color(core.base_name(session.cwd))
 
-    def _fit(self) -> None:
-        """Elide to the current width, skipping unchanged width/text pairs."""
-        width = self.title.winfo_width()
-        key = (width, self.title_text)
-        if key != self.title_key:
-            self.title_key = key
-            shown = (
-                self.title_text if width <= 30
-                else elide(self.app.k_title, self.title_text, max(20, width - 2))
-            )
-            if self.title.cget("text") != shown:
-                self.title.configure(text=shown)
+    def _layout(self) -> None:
+        """Place items for the current width; unchanged widths are a no-op."""
+        width = self.frame.winfo_width()
+        if width < 60 or width == self.width:
+            return
+        self.width = width
+        box = self.box
+        canvas = self.frame
+        inner_h = box["inner"]
+        center_y = inner_h / 2
 
-        width = self.sub.winfo_width()
-        key = (width, self.meta_text)
-        if key != self.meta_key:
-            self.meta_key = key
-            shown = (
-                self.meta_text if width <= 30
-                else elide(self.app.k_sub, self.meta_text, max(20, width - 2))
-            )
-            if self.sub.cget("text") != shown:
-                self.sub.configure(text=shown)
+        _reshape(canvas, self.card_item, 0.5, 0.5, width - 0.5, inner_h - 0.5, _RADIUS)
+
+        badge_w, badge_h = box["badge_w"], box["badge_h"]
+        badge_x = 10
+        badge_y = (inner_h - badge_h) // 2
+        _reshape(
+            canvas, self.badge_box, badge_x, badge_y,
+            badge_x + badge_w, badge_y + badge_h, 9,
+        )
+        canvas.coords(self.badge_item, badge_x + badge_w / 2, center_y)
+
+        text_x = badge_x + badge_w + 11
+        canvas.coords(self.title_item, text_x, box["title_y"])
+        canvas.coords(self.sub_item, text_x, box["sub_y"])
+
+        pill_w = box["pill_w"]
+        pill_h = box["pill_h"]
+        pill_x2 = width - _PILL_INSET
+        pill_x1 = pill_x2 - pill_w
+        _reshape(
+            canvas, self.pill, pill_x1, center_y - pill_h / 2,
+            pill_x2, center_y + pill_h / 2, pill_h / 2,
+        )
+        canvas.coords(self.pill_item, (pill_x1 + pill_x2) / 2, center_y)
+        self.text_w = max(20, int(pill_x1 - 10 - text_x))
+        self.drawn = None
+
+    def _draw(self) -> None:
+        """Elide to the current width, skipping unchanged width/text triples."""
+        self._layout()
+        if self.width < 60:
+            return
+        key = (self.width, self.title_text, self.meta_text)
+        if key == self.drawn:
+            return
+        self.drawn = key
+        self.frame.itemconfigure(
+            self.title_item, text=elide(self.app.k_title, self.title_text, self.text_w)
+        )
+        self.frame.itemconfigure(
+            self.sub_item, text=elide(self.app.k_sub, self.meta_text, self.text_w)
+        )
 
     # ------------------------------------------------------------------- view
 
@@ -179,35 +276,17 @@ class _SessionCard:
         self._paint(False)
 
     def _paint(self, hover: bool) -> None:
-        if self.hover == hover:
+        if self.painted == hover:
             return
-        self.hover = hover
+        self.painted = hover
         fill = CARD_HOVER if hover else CARD
-        for widget in (self.frame, self.title, self.sub, self.open_btn):
-            widget.configure(bg=fill)
-        self.frame.configure(highlightbackground=PILL_BORDER if hover else BORDER)
-        self.open_btn.configure(
-            fg=ACCENT if hover else MUTED,
-            highlightbackground=ACCENT if hover else PILL_BORDER,
+        self.frame.itemconfigure(
+            self.card_item, fill=fill, outline=PILL_BORDER if hover else BORDER
         )
-
-    def _leave(self, event) -> None:
-        if not self.hover:
-            return
-        if self._inside(event):
-            return
-        self._paint(False)
-
-    def _inside(self, event) -> bool:
-        try:
-            widget = self.app.winfo_containing(event.x_root, event.y_root)
-        except Exception:
-            return False
-        while widget is not None:
-            if widget is self.frame:
-                return True
-            widget = getattr(widget, "master", None)
-        return False
+        self.frame.itemconfigure(
+            self.pill, fill=fill, outline=ACCENT if hover else PILL_BORDER
+        )
+        self.frame.itemconfigure(self.pill_item, fill=ACCENT if hover else MUTED)
 
     def _open(self) -> None:
         if self.session is not None:
@@ -263,75 +342,94 @@ class RowsMixin:
                 frame.pack(before=next_frame, **options)
             next_frame = frame
 
+    def _ws_box(self) -> dict:
+        """Sidebar row metrics from font linespaces; DPI-proof like the cards."""
+        box = getattr(self, "_ws_box_cache", None)
+        if box is None:
+            name_h = self.k_name.metrics("linespace") + 4
+            path_h = self.k_path.metrics("linespace") + 4
+            avatar_w = max(24, self.k_avatar.measure("ππ"))
+            avatar_h = self.k_avatar.metrics("linespace") + 2
+            box = {
+                "inner": 2 + 8 + name_h + 3 + path_h + 9,
+                "avatar_x": 12,
+                "avatar_y": 1 + 8 + (name_h + 3 + path_h - avatar_h) // 2,
+                "avatar_w": avatar_w,
+                "avatar_h": avatar_h,
+                "name_x": 12 + avatar_w + 9,
+                "name_y": 1 + 8 + name_h / 2,
+                "path_y": 1 + 8 + name_h + 3 + path_h / 2,
+            }
+            self._ws_box_cache = box
+        return box
+
     def _create_ws_row(self, ws: core.Workspace) -> dict:
-        frame = tk.Frame(
-            self.ws_scroll, bg=CARD, bd=0,
-            highlightthickness=1, highlightbackground=BORDER,
+        box = self._ws_box()
+        frame = tk.Canvas(
+            self.ws_scroll, bg=PANEL, bd=0, highlightthickness=0,
+            height=box["inner"], cursor="hand2",
         )
-        bar = tk.Frame(frame, width=3, bg=SPINE)
-        bar.pack(side="left", fill="y")
-        bar.pack_propagate(False)
-
-        inner = tk.Frame(frame, bg=CARD)
-        inner.pack(side="left", fill="both", expand=True, padx=(10, 9), pady=(8, 9))
-        inner.grid_columnconfigure(1, weight=1)
-
-        avatar = tk.Label(
-            inner, text="", font=self.k_avatar, width=2, height=1, bd=0,
-            bg=ACCENT, fg=ACCENT_DARK,
+        card = _round(
+            frame, 0.5, 0.5, 100, 100, _RADIUS,
+            fill=CARD, outline=BORDER, width=1,
         )
-        avatar.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 9))
-
-        top = tk.Frame(inner, bg=CARD)
-        top.grid(row=0, column=1, sticky="ew")
-        top.grid_columnconfigure(0, weight=1)
-
-        name = tk.Label(
-            top, bg=CARD, fg=TEXT, font=self.k_name, anchor="w", width=1,
+        spine = _round(
+            frame, 0, 14, 3, box["inner"] - 14, 1.5, fill=SPINE, outline=""
         )
-        name.grid(row=0, column=0, sticky="ew")
-        count = tk.Label(
-            top, bg=CHIP, fg=CHIP_TEXT, font=self.k_count, anchor="e",
-            padx=6, pady=1,
+        avatar = _round(
+            frame, box["avatar_x"], box["avatar_y"],
+            box["avatar_x"] + box["avatar_w"], box["avatar_y"] + box["avatar_h"],
+            9, fill=ACCENT, outline="",
         )
-        count.grid(row=0, column=1, sticky="e", padx=(8, 0))
-
-        path = tk.Label(
-            inner, bg=CARD, fg=DIM, font=self.k_path, anchor="w", width=1,
+        avatar_text = frame.create_text(
+            box["avatar_x"] + box["avatar_w"] / 2,
+            box["avatar_y"] + box["avatar_h"] / 2,
+            text="", font=self.k_avatar, fill=ACCENT_DARK,
         )
-        path.grid(row=1, column=1, sticky="ew", pady=(3, 0))
+        chip = _round(frame, 0, 0, 0, 0, 8, fill=CHIP, outline="")
+        chip_text = frame.create_text(0, 0, text="", font=self.k_count, fill=CHIP_TEXT)
+        name = frame.create_text(
+            box["name_x"], box["name_y"], text="", font=self.k_name,
+            fill="#e7dff8", anchor="w",
+        )
+        path = frame.create_text(
+            box["name_x"], box["path_y"], text="", font=self.k_path,
+            fill=DIM, anchor="w",
+        )
 
         entry = {
             "frame": frame,
-            "bar": bar,
-            "inner": inner,
+            "card": card,
+            "spine": spine,
             "avatar": avatar,
-            "top": top,
+            "avatar_text": avatar_text,
+            "chip": chip,
+            "chip_text": chip_text,
             "name": name,
-            "count": count,
             "path": path,
             "ws": ws,
             "name_text": "",
             "path_text": "",
             "count_text": "",
-            "name_key": None,
-            "path_key": None,
+            "name_w": 0,
+            "path_w": 0,
+            "chip_w": 0,
+            "chip_src": None,
             "initial": "",
             "avatar_color": None,
             "selected": None,
             "hover": False,
             "painted": None,
+            "width": 0,
+            "drawn": None,
         }
 
-        for widget in (frame, bar, inner, avatar, top, name, count, path):
-            widget.configure(cursor="hand2")
-            widget.bind("<Button-1>", lambda _e, key=ws.key: self._select(key))
-            widget.bind("<Double-Button-1>", lambda _e, key=ws.key: self._new_chat(key))
-            widget.bind("<Button-3>", lambda e, key=ws.key: self._workspace_menu(e, key))
-            widget.bind("<Enter>", lambda _e, item=entry: self._ws_hover(item, True))
-            widget.bind("<Leave>", lambda e, item=entry: self._ws_leave(item, e))
-        name.bind("<Configure>", lambda _e, item=entry: self._fit_ws_text(item))
-        path.bind("<Configure>", lambda _e, item=entry: self._fit_ws_text(item))
+        frame.bind("<Button-1>", lambda _e, key=ws.key: self._select(key))
+        frame.bind("<Double-Button-1>", lambda _e, key=ws.key: self._new_chat(key))
+        frame.bind("<Button-3>", lambda e, key=ws.key: self._workspace_menu(e, key))
+        frame.bind("<Enter>", lambda _e, item=entry: self._ws_hover(item, True))
+        frame.bind("<Leave>", lambda _e, item=entry: self._ws_hover(item, False))
+        frame.bind("<Configure>", lambda _e, item=entry: self._draw_ws(item))
         return entry
 
     def _update_ws_row(self, entry: dict, ws: core.Workspace) -> None:
@@ -343,63 +441,66 @@ class RowsMixin:
         initial = core.workspace_initial(ws.name)
         if initial != entry["initial"]:
             entry["initial"] = initial
-            entry["avatar"].configure(text=initial)
+            entry["frame"].itemconfigure(entry["avatar_text"], text=initial)
         color = core.workspace_color(ws.name)
         if color != entry["avatar_color"]:
             entry["avatar_color"] = color
-            entry["avatar"].configure(bg=color)
+            entry["frame"].itemconfigure(entry["avatar"], fill=color)
 
         if name_text != entry["name_text"]:
             entry["name_text"] = name_text
-            entry["name_key"] = None
         if path_text != entry["path_text"]:
             entry["path_text"] = path_text
-            entry["path_key"] = None
         if count_text != entry["count_text"]:
             entry["count_text"] = count_text
-            entry["count"].configure(text=count_text)
-        self._fit_ws_text(entry)
+            entry["frame"].itemconfigure(entry["chip_text"], text=count_text)
+        self._draw_ws(entry)
 
-    def _fit_ws_text(self, entry: dict) -> None:
-        """Elide workspace name/path, skipping unchanged width/text pairs."""
-        width = entry["name"].winfo_width()
-        key = (width, entry["name_text"])
-        if key != entry["name_key"]:
-            entry["name_key"] = key
-            shown = (
-                entry["name_text"] if width <= 20
-                else elide(self.k_name, entry["name_text"], max(16, width - 2))
-            )
-            if entry["name"].cget("text") != shown:
-                entry["name"].configure(text=shown)
+    def _layout_ws(self, entry: dict) -> None:
+        """Place the chip and size the text column; width/count changes only."""
+        width = entry["frame"].winfo_width()
+        if width < 80:
+            return
+        if width == entry["width"] and entry["count_text"] == entry["chip_src"]:
+            return
+        chip_w = self.k_count.measure(entry["count_text"]) + 14
+        entry["width"] = width
+        entry["chip_w"] = chip_w
+        entry["chip_src"] = entry["count_text"]
+        frame = entry["frame"]
+        box = self._ws_box()
+        _reshape(
+            frame, entry["card"], 0.5, 0.5, width - 0.5, box["inner"] - 0.5, _RADIUS
+        )
+        x2 = width - 11
+        x1 = x2 - chip_w
+        y = box["name_y"]
+        half = (self.k_count.metrics("linespace") + 4) / 2
+        _reshape(frame, entry["chip"], x1, y - half, x2, y + half, 8)
+        frame.coords(entry["chip_text"], (x1 + x2) / 2, y)
+        entry["name_w"] = max(20, int(x1 - 8 - box["name_x"]))
+        entry["path_w"] = max(20, int(x2 - box["name_x"]))
+        entry["drawn"] = None
 
-        width = entry["path"].winfo_width()
-        key = (width, entry["path_text"])
-        if key != entry["path_key"]:
-            entry["path_key"] = key
-            shown = (
-                entry["path_text"] if width <= 20
-                else elide_middle(self.k_path, entry["path_text"], max(16, width - 2))
-            )
-            if entry["path"].cget("text") != shown:
-                entry["path"].configure(text=shown)
+    def _draw_ws(self, entry: dict) -> None:
+        """Elide name/path, skipping unchanged width/text triples."""
+        self._layout_ws(entry)
+        if entry["width"] < 80:
+            return
+        key = (entry["width"], entry["name_text"], entry["path_text"])
+        if key == entry["drawn"]:
+            return
+        entry["drawn"] = key
+        entry["frame"].itemconfigure(
+            entry["name"], text=elide(self.k_name, entry["name_text"], entry["name_w"])
+        )
+        entry["frame"].itemconfigure(
+            entry["path"],
+            text=elide_middle(self.k_path, entry["path_text"], entry["path_w"]),
+        )
 
     def _ws_hover(self, entry: dict, hover: bool) -> None:
         entry["hover"] = hover
-        self._paint_ws(entry)
-
-    def _ws_leave(self, entry: dict, event) -> None:
-        if not entry["hover"]:
-            return
-        try:
-            widget = self.winfo_containing(event.x_root, event.y_root)
-        except Exception:
-            widget = None
-        while widget is not None:
-            if widget is entry["frame"]:
-                return
-            widget = getattr(widget, "master", None)
-        entry["hover"] = False
         self._paint_ws(entry)
 
     def _apply_ws_selection(self) -> None:
@@ -418,16 +519,14 @@ class RowsMixin:
 
         fill = SELECTED if selected else (CARD_HOVER if hover else CARD)
         border = ACCENT if selected else (PILL_BORDER if hover else BORDER)
-        spine = ACCENT if selected else SPINE
-        for widget in (entry["frame"], entry["inner"], entry["top"], entry["name"], entry["path"]):
-            widget.configure(bg=fill)
-        entry["frame"].configure(highlightbackground=border)
-        entry["bar"].configure(bg=spine)
-        entry["name"].configure(fg=TEXT if selected else "#e7dff8")
-        entry["path"].configure(fg=ROSE if missing else DIM)
-        entry["count"].configure(
-            bg=ACCENT if selected else CHIP,
-            fg=ACCENT_DARK if selected else CHIP_TEXT,
+        frame = entry["frame"]
+        frame.itemconfigure(entry["card"], fill=fill, outline=border)
+        frame.itemconfigure(entry["spine"], fill=ACCENT if selected else SPINE)
+        frame.itemconfigure(entry["name"], fill=TEXT if selected else "#e7dff8")
+        frame.itemconfigure(entry["path"], fill=ROSE if missing else DIM)
+        frame.itemconfigure(entry["chip"], fill=ACCENT if selected else CHIP)
+        frame.itemconfigure(
+            entry["chip_text"], fill=ACCENT_DARK if selected else CHIP_TEXT
         )
 
     # ------------------------------------------------------------------- main
@@ -521,6 +620,7 @@ class RowsMixin:
             card.set_session(None)
         self._build_cards(limit)
         if reset:
+            self._groups_key = None
             try:
                 self.session_scroll._parent_canvas.yview_moveto(0)
             except Exception:
@@ -586,15 +686,43 @@ class RowsMixin:
         query = self.search.get().strip().lower()
         sessions = self._view_for(ws, query)
         if self._cards_source is not sessions:
-            self._sync_session_cards(sessions, reset=ws.key != self._cards_key)
+            # A new query or workspace starts at the top; a stale offset would
+            # leave the first match scrolled out of view.
+            self._sync_session_cards(sessions, reset=True)
             self._cards_key = ws.key
 
         limit = len(self._session_cards)
+        groups = [_group_for(item.updated) for item in sessions[:limit]]
+        counts: dict[str, int] = {}
+        for group in groups:
+            counts[group] = counts.get(group, 0) + 1
         next_frame = None
         for index in range(limit - 1, -1, -1):
             card = self._card_pool[index]
             card.show(next_frame)
             next_frame = card.frame
+        groups_key = (tuple(groups), limit)
+        if groups_key != self._groups_key:
+            self._groups_key = groups_key
+            used: set[str] = set()
+            for index in range(limit - 1, -1, -1):
+                card = self._card_pool[index]
+                group = groups[index]
+                if index and groups[index - 1] == group:
+                    continue
+                label = self._group_labels.get(group)
+                if label is None:
+                    label = tk.Label(
+                        self.session_scroll, text="", bg=PANEL, fg=DIM,
+                        font=self.k_group, anchor="w",
+                    )
+                    self._group_labels[group] = label
+                _cfg(label, text=f"{group} · {counts[group]}")
+                label.pack(before=card.frame, padx=(6, 4), pady=(10, 6), anchor="w")
+                used.add(group)
+            for group, label in self._group_labels.items():
+                if group not in used:
+                    label.pack_forget()
         self._visible_cards = [self._card_pool[index] for index in range(limit)]
         _cfg(self.search_count, text=f"{limit} 条" if query else "")
         self._render_header(ws, query)

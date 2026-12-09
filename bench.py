@@ -70,6 +70,16 @@ for _ in range(10):
     core.discover_workspaces(a.ui_state, a.sessions)
 print("discover ms", round((time.perf_counter() - t) * 100, 1))
 
+# The sidebar builds one canvas per workspace when a scan first lands.
+for entry in a._ws_rows.values():
+    entry["frame"].destroy()
+a._ws_rows.clear()
+a._ws_order = []
+t = time.perf_counter()
+a._render_workspaces()
+a.update()
+print("sidebar cold ms", round((time.perf_counter() - t) * 1000, 1), len(a.workspaces), "rows")
+
 # First visit to a workspace builds its card widgets from scratch.
 for card in a._card_pool:
     card.frame.destroy()

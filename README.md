@@ -23,13 +23,15 @@ tabs, and projects you half remember. **Pi Workspaces** is a small dark desktop
 window onto that folder:
 
 - **All your workspaces and conversations** — title, model, message count and
-  relative time, newest first. Search the current workspace or all of them.
+  time, newest first. Search the current workspace or all of them.
+- **Grouped by day** — sessions sit under 今天 / 昨天 / 本周 / 更早 headings, so a
+  long list reads as a timeline instead of an endless stack.
 - **One click to continue** — starts `pi`, `pi --session <path>` or
   `pi --name <title>` in Windows Terminal, xfce4-terminal, kitty, konsole,
   gnome-terminal, alacritty, wezterm and friends.
 - **Your setup, untouched** — it does not embed an agent, open a PTY, or proxy
   model calls. Same models, skills, extensions and approvals as your `pi` CLI.
-- **Native and fast** — ~3,200 lines of Python + Tk, one dependency. No
+- **Native and fast** — ~3,500 lines of Python + Tk, one dependency. No
   Chromium, no local server, no background daemon. Cold start is ~0.1 s and it
   idles around 45 MB.
 
@@ -171,6 +173,12 @@ No; that uses a different session format. See
 - Scans walk session folders with one `os.scandir`, keep the parsed cache in
   memory, and check workspace existence in the worker thread — a slow or
   disconnected drive cannot freeze the UI.
+- Session cards and workspace rows are single canvases with a handful of items
+  each: a fresh workspace paints its first batch ~5x faster than nested labels,
+  and hover/selection recolor items instead of reconfiguring child widgets.
+- Scrolling uses a small custom scroll area instead of two scrollbar widgets:
+  the wheel works on X11 (Tk reports buttons 4/5 there), the bar is a thin
+  overlay thumb, and startup builds two fewer customtkinter canvases.
 - Session cards are pooled and grown in batches of 8, so large workspaces paint
   immediately instead of blocking on the full list.
 - State and cache writes are debounced and skipped when the content is unchanged.
@@ -180,7 +188,7 @@ No; that uses a different session format. See
 ## Development
 
 ```bash
-python test_app.py   # selection reuse, search scopes, keyboard, settings, delete, IO, empty state
+python test_app.py   # selection reuse, scrolling, search scopes, keyboard, settings, delete, IO, empty state
 python bench.py      # startup, scan, selection, filtering, cold-card timings
 python core.py       # data-layer smoke test
 ```

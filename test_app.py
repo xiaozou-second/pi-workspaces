@@ -16,7 +16,7 @@ core.CACHE_PATH = Path(tmp) / "cache.json"
 
 import app
 
-from theme import CARD_BATCH, MAX_SESSION_CARDS
+from theme import CARD, CARD_BATCH, CARD_HOVER, MAX_SESSION_CARDS
 
 a = app.PiWorkspaces()
 a.geometry("1200x780+3000+3000")
@@ -95,6 +95,31 @@ assert row.winfo_y() + row.winfo_height() <= top + canvas.winfo_height() + 1, "s
 a._select(ws.key)
 a.update()
 print("selection reuse ok", len(row_frames), "rows", len(a._session_cards), "cards")
+
+# Wheel scrolling works with X11 buttons 4/5 and with MouseWheel elsewhere;
+# the thin overlay scrollbar keeps its thumb inside the track.
+canvas = a.ws_scroll._parent_canvas
+canvas.yview_moveto(0)
+a.update()
+row = next(iter(a._ws_rows.values()))["frame"]
+x, y = row.winfo_rootx() + 30, row.winfo_rooty() + 20
+row.event_generate("<Button-5>", x=30, y=20, rootx=x, rooty=y)
+a.update()
+down = canvas.yview()[0]
+assert down > 0, "wheel down did not scroll"
+row.event_generate("<Button-4>", x=30, y=20, rootx=x, rooty=y)
+a.update()
+assert canvas.yview()[0] < down, "wheel up did not scroll"
+row.event_generate("<MouseWheel>", delta=-120, x=30, y=20, rootx=x, rooty=y)
+a.update()
+assert canvas.yview()[0] > 0, "MouseWheel did not scroll"
+bar = a.ws_scroll._bar
+assert bar.winfo_manager() == "grid" and bar.winfo_width() > 0
+left, top, right, bottom = bar.bbox(a.ws_scroll._thumb)
+assert 0 <= top < bottom <= canvas.winfo_height() + 1, (top, bottom)
+assert 0 <= left < right <= bar.winfo_width()
+canvas.yview_moveto(0)
+print("wheel scroll ok")
 
 query = ws.sessions[0].title[:4]
 a.search.insert(0, query)
@@ -304,9 +329,35 @@ print("session key cache ok")
 for name, initial in ((".pi", "P"), ("E 盘", "E"), ("数据结构", "数"), ("---", "π")):
     assert core.workspace_initial(name) == initial, name
 row = next(iter(a._ws_rows.values()))
-assert row["avatar"].cget("text")
+assert row["frame"].itemcget(row["avatar_text"], "text")
 assert row["avatar_color"] == core.workspace_color(row["ws"].name)
+shown = row["frame"].itemcget(row["name"], "text")
+assert shown and row["name_text"].startswith(shown.rstrip("…"))
+assert row["frame"].itemcget(row["chip_text"], "text") == f"{len(row['ws'].sessions)} 会话"
 print("avatars ok")
+
+# Cards are a single canvas each: text is elided into items and hover repaints
+# in place instead of reconfiguring five child widgets.
+card = next(iter(a._session_cards.values()))
+assert isinstance(card.frame, tk.Canvas)
+shown = card.frame.itemcget(card.title_item, "text")
+assert shown and card.title_text.startswith(shown.rstrip("…"))
+card.frame.event_generate("<Enter>")
+a.update()
+assert card.frame.itemcget(card.card_item, "fill") == CARD_HOVER
+card.frame.event_generate("<Leave>")
+a.update()
+assert card.frame.itemcget(card.card_item, "fill") == CARD
+hovered = []
+a._open_session = lambda session: hovered.append(session.path)
+card.frame.event_generate("<Button-1>", x=60, y=30)
+a.update()
+assert hovered == [card.session.path], hovered
+assert a._group_labels, "day headers"
+assert any(label.winfo_manager() for label in a._group_labels.values())
+label = next(iter(a._group_labels.values()))
+assert label.cget("text").count(" · ") == 1
+print("canvas cards ok")
 
 # Settings toggle auto-discovery and persist it.
 menu = a._fill_settings_menu()
