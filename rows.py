@@ -33,7 +33,7 @@ from theme import (
 
 
 def _cfg(widget, **options) -> None:
-    """Configure only changed options; every CTk configure triggers a redraw."""
+    """Configure only changed options; every Tk configure costs a round trip."""
     changed = {key: value for key, value in options.items() if widget.cget(key) != value}
     if changed:
         widget.configure(**changed)
@@ -104,15 +104,17 @@ def _card_box(app) -> dict:
 class _SessionCard:
     """One reusable session card drawn on a single canvas.
 
-    A canvas plus five items replaces the five widgets the card used to be:
+    A canvas plus a handful of items replaces the widgets the card used to be:
     creating and laying out Tk labels dominates a fresh workspace click, while
     canvas items cost a fraction of that on both X11 and Windows.
     """
 
     __slots__ = (
         "app", "frame", "session", "title_text", "meta_text", "badge_color",
-        "packed", "painted", "box", "width", "text_w", "drawn", "card_item",
-        "badge_box", "badge_item", "title_item", "sub_item", "pill", "pill_item",
+        "badge_text", "last_open", "packed", "painted", "hovered", "active",
+        "box", "width", "text_w", "drawn",
+        "card_item", "badge_box", "badge_item", "title_item", "sub_item",
+        "pill", "pill_item",
     )
 
     def __init__(self, parent, app) -> None:
@@ -121,8 +123,12 @@ class _SessionCard:
         self.title_text = ""
         self.meta_text = ""
         self.badge_color = ACCENT
+        self.badge_text = "π"
+        self.last_open = 0.0
         self.packed = False
         self.painted = None
+        self.hovered = False
+        self.active = False
         self.drawn = None
         self.width = 0
         self.text_w = 0
@@ -169,14 +175,19 @@ class _SessionCard:
             title_text = ""
             meta_text = ""
             color = ACCENT
+            badge_text = "π"
         else:
             title_text = session.title
             meta_text = self._meta_for(session)
             color = self._badge_for(session)
+            badge_text = self._badge_text_for(session)
         changed = False
         if color != self.badge_color:
             self.badge_color = color
             self.frame.itemconfigure(self.badge_item, fill=color)
+        if badge_text != self.badge_text:
+            self.badge_text = badge_text
+            self.frame.itemconfigure(self.badge_item, text=badge_text)
         if title_text != self.title_text:
             self.title_text = title_text
             changed = True
@@ -204,6 +215,13 @@ class _SessionCard:
         if ws is not None:
             return core.workspace_color(ws.name)
         return core.workspace_color(core.base_name(session.cwd))
+
+    def _badge_text_for(self, session: core.Session) -> str:
+        if not self.app.search_all:
+            return "π"
+        ws = self.app.by_key.get(session.key)
+        name = ws.name if ws is not None else core.base_name(session.cwd)
+        return core.workspace_initial(name)
 
     def _layout(self) -> None:
         """Place items for the current width; unchanged widths are a no-op."""
@@ -277,22 +295,44 @@ class _SessionCard:
             self.packed = False
         self._paint(False)
 
+    def set_active(self, active: bool) -> None:
+        if active != self.active:
+            self.active = active
+            self._paint(self.hovered)
+
     def _paint(self, hover: bool) -> None:
-        if self.painted == hover:
+        self.hovered = hover
+        state = (hover, self.active)
+        if self.painted == state:
             return
-        self.painted = hover
-        fill = CARD_HOVER if hover else CARD
-        self.frame.itemconfigure(
-            self.card_item, fill=fill, outline=PILL_BORDER if hover else BORDER
+        self.painted = state
+        canvas = self.frame
+        active = self.active and not hover
+        canvas.itemconfigure(
+            self.card_item, fill=CARD_HOVER if hover else CARD,
+            outline=ACCENT if (hover or active) else BORDER,
         )
-        self.frame.itemconfigure(
-            self.pill, fill=fill, outline=ACCENT if hover else PILL_BORDER
+        canvas.itemconfigure(
+            self.pill, fill=ACCENT if hover else CARD,
+            outline=ACCENT if (hover or active) else PILL_BORDER,
         )
-        self.frame.itemconfigure(self.pill_item, fill=ACCENT if hover else MUTED)
+        if hover:
+            ink = ACCENT_DARK
+        elif active:
+            ink = ACCENT
+        else:
+            ink = MUTED
+        canvas.itemconfigure(self.pill_item, fill=ink)
 
     def _open(self) -> None:
-        if self.session is not None:
-            self.app._open_session(self.session)
+        if self.session is None:
+            return
+        # Tk sends a second Button-1 for a double-click; do not launch twice.
+        now = time.perf_counter()
+        if now - self.last_open < 0.4:
+            return
+        self.last_open = now
+        self.app._open_session(self.session)
 
     def _menu(self, event) -> None:
         if self.session is not None:
@@ -303,7 +343,7 @@ class RowsMixin:
     # ------------------------------------------------------------- workspaces
 
     def _render_workspaces(self) -> None:
-        _cfg(self.ws_count, text=str(len(self.workspaces)))
+        self.ws_count.set_text(str(len(self.workspaces)))
 
         keys = [ws.key for ws in self.workspaces]
         known = set(keys)
@@ -526,7 +566,7 @@ class RowsMixin:
         frame = entry["frame"]
         frame.itemconfigure(entry["card"], fill=fill, outline=border)
         frame.itemconfigure(entry["spine"], fill=ACCENT if selected else SPINE)
-        frame.itemconfigure(entry["name"], fill=TEXT if selected else "#e7dff8")
+        frame.itemconfigure(entry["name"], fill=TEXT if (selected or hover) else "#e7dff8")
         frame.itemconfigure(entry["path"], fill=ROSE if missing else DIM)
         frame.itemconfigure(entry["chip"], fill=ACCENT if selected else CHIP)
         frame.itemconfigure(
@@ -537,22 +577,34 @@ class RowsMixin:
 
     def _render_header(self, ws: core.Workspace, query: str = "") -> None:
         if self.search_all and query:
-            _cfg(self.main_dot, bg=ACCENT)
+            self._set_main_dot(ACCENT)
             _cfg(self.main_title, text="搜索结果")
             _cfg(self.main_path, text="全部工作区 · 按最近排序")
             _cfg(
                 self.main_meta,
                 text=f"{len(self._visible_cards)} 个匹配",
-                text_color=MUTED,
+                fg=MUTED,
             )
+            self._set_window_title(f"{core.APP_NAME} — 搜索结果")
             return
-        _cfg(self.main_dot, bg=core.workspace_color(ws.name))
+        self._set_main_dot(core.workspace_color(ws.name))
         _cfg(self.main_title, text=ws.name)
         _cfg(self.main_path, text=core.short_path(ws.path, 80))
         meta = f"{len(ws.sessions)} 个对话 · 最近 {core.pretty_time(ws.last_used)}"
         if not ws.exists:
             meta += " · 路径不存在"
-        _cfg(self.main_meta, text=meta, text_color=ROSE if not ws.exists else MUTED)
+        _cfg(self.main_meta, text=meta, fg=ROSE if not ws.exists else MUTED)
+        self._set_window_title(f"{core.APP_NAME} — {ws.name}")
+
+    def _set_window_title(self, title: str) -> None:
+        if getattr(self, "_title_text", None) != title:
+            self._title_text = title
+            self.title(title)
+
+    def _set_main_dot(self, color: str) -> None:
+        if color != getattr(self, "_dot_color", None):
+            self._dot_color = color
+            self.main_dot.itemconfigure(self._main_dot_item, fill=color)
 
     def _render_main(self) -> None:
         ws = self._selected()
@@ -561,16 +613,22 @@ class RowsMixin:
             self._card_target = None
             self._visible_cards = []
             self.main_content.grid_remove()
+            self._ensure_empty_state()
             self.main_empty.grid()
+            self._set_window_title(core.APP_NAME)
             return
-        self.main_empty.grid_remove()
         self.main_content.grid()
-        self._render_header(ws)
+        if self.main_empty is not None:
+            self.main_empty.grid_remove()
         _cfg(self.btn_new, state="normal" if ws.exists else "disabled")
         _cfg(self.btn_resume, state="normal" if ws.exists and ws.sessions else "disabled")
         _cfg(self.btn_folder, state="normal" if ws.exists else "disabled")
         _cfg(self.btn_shortcut, state="normal" if ws.exists else "disabled")
         _cfg(self.search, state="normal")
+        self._render_sessions()
+
+    def _on_search_clear(self) -> None:
+        self._clear_search()
         self._render_sessions()
 
     def _clear_search(self) -> None:
@@ -601,9 +659,8 @@ class RowsMixin:
             pass
 
     def _escape(self, _event=None) -> None:
-        self._clear_search()
+        self._on_search_clear()
         self.focus_set()
-        self._render_sessions()
 
     # ------------------------------------------------------------------- cards
 
@@ -630,15 +687,22 @@ class RowsMixin:
             except Exception:
                 pass
         if len(self._card_pool) < limit:
-            self._card_after = self.after(16, self._grow_cards)
+            # One event-loop turn lets the first batch paint; rebuilding in
+            # idle-sized slices avoids the 16 ms gaps of the old timer.
+            self._card_after = self.after(1, self._grow_cards)
 
-    def _build_cards(self, limit: int) -> None:
+    def _build_cards(self, limit: int, budget: float = 0.0) -> None:
         sessions = self._card_target
+        if sessions is None:
+            return
         start = len(self._card_pool)
-        for index in range(start, min(limit, start + CARD_BATCH)):
-            card = _SessionCard(self.session_scroll, self)
-            card.set_session(sessions[index])
-            self._card_pool.append(card)
+        deadline = time.perf_counter() + budget
+        while len(self._card_pool) < limit:
+            self._card_pool.append(_SessionCard(self.session_scroll, self))
+            self._card_pool[-1].set_session(sessions[len(self._card_pool) - 1])
+            built = len(self._card_pool) - start
+            if built >= CARD_BATCH and (not budget or time.perf_counter() >= deadline):
+                break
         self._index_cards(sessions)
 
     def _index_cards(self, sessions: list[core.Session]) -> None:
@@ -656,10 +720,10 @@ class RowsMixin:
         limit = min(len(sessions), MAX_SESSION_CARDS)
         if len(self._card_pool) >= limit:
             return
-        self._build_cards(limit)
+        self._build_cards(limit, budget=0.008)
         self._render_sessions()
         if len(self._card_pool) < limit:
-            self._card_after = self.after(16, self._grow_cards)
+            self._card_after = self.after(1, self._grow_cards)
 
     def _cancel_card_grow(self) -> None:
         if self._card_after is not None:
@@ -714,20 +778,40 @@ class RowsMixin:
                 group = groups[index]
                 if index and groups[index - 1] == group:
                     continue
-                label = self._group_labels.get(group)
-                if label is None:
+                header = self._group_headers.get(group)
+                if header is None:
+                    header = tk.Frame(self.session_scroll, bg=PANEL, bd=0)
                     label = tk.Label(
-                        self.session_scroll, text="", bg=PANEL, fg=DIM,
+                        header, text="", bg=PANEL, fg=DIM,
                         font=self.k_group, anchor="w",
                     )
+                    label.pack(side="left")
+                    line = tk.Frame(header, bg=BORDER, height=1, bd=0)
+                    line.pack(side="left", fill="x", expand=True, padx=(10, 8), pady=(0, 1))
+                    self._group_headers[group] = header
                     self._group_labels[group] = label
-                _cfg(label, text=f"{group} · {counts[group]}")
-                label.pack(before=card.frame, padx=(6, 4), pady=(10, 6), anchor="w")
+                label = self._group_labels[group]
+                _cfg(
+                    label,
+                    text=f"{group} · {counts[group]}",
+                    fg=ACCENT if group == "今天" else DIM,
+                )
+                header.pack(
+                    before=card.frame, fill="x", padx=(6, 9), pady=(10, 6)
+                )
                 used.add(group)
-            for group, label in self._group_labels.items():
+            for group, header in self._group_headers.items():
                 if group not in used:
-                    label.pack_forget()
+                    header.pack_forget()
         self._visible_cards = [self._card_pool[index] for index in range(limit)]
+        active_card = None
+        if query:
+            active_card = next(
+                (card for card in self._visible_cards if card.session is not None),
+                None,
+            )
+        for card in self._card_pool[:limit]:
+            card.set_active(card is active_card)
         _cfg(self.search_count, text=f"{limit} 条" if query else "")
         self._render_header(ws, query)
 

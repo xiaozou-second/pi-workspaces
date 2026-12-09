@@ -2,7 +2,7 @@
 
 Two jobs: keep Tk from creating a heavyweight scrollbar widget per area, and
 scroll with the wheel on X11, where Tk reports buttons 4/5 instead of
-`<MouseWheel>` (which is all customtkinter listens for).
+`<MouseWheel>`.
 """
 
 from __future__ import annotations
@@ -10,19 +10,19 @@ from __future__ import annotations
 import sys
 import tkinter as tk
 
-from theme import PANEL, round_points
+from theme import ACCENT, PANEL, round_points
 
 WHEEL_PIXELS = 48       # pixels per detent; touchpads send fractions of 120
-BAR_WIDTH = 8
-THUMB_MIN = 24
+BAR_WIDTH = 6
+THUMB_MIN = 28
 THUMB_IDLE = "#4a3a5e"
-THUMB_HOVER = "#75618f"
+THUMB_HOVER = ACCENT
 
 
 class ScrollArea(tk.Frame):
     """Inner frame on a canvas, with a thin overlay scrollbar on the right.
 
-    The instance is the content frame itself (like CTkScrollableFrame), so
+    The instance is the content frame itself, so
     children pack into it normally; `grid`/`pack`/`place` place the outer box.
     """
 
@@ -54,13 +54,15 @@ class ScrollArea(tk.Frame):
         self.bind("<Configure>", self._sync_region)
         canvas.bind("<Configure>", self._fit_window)
 
-        bar.bind("<Configure>", lambda _e: self._sync_thumb(*canvas.yview()))
+        bar.bind("<Configure>", lambda _e: self._resize_thumb())
         bar.bind("<Button-1>", self._bar_press)
         bar.bind("<B1-Motion>", self._bar_drag)
         bar.bind("<ButtonRelease-1>", lambda _e: setattr(self, "_drag", None))
         bar.bind("<Enter>", lambda _e: self._hover_thumb(True))
         bar.bind("<Leave>", lambda _e: self._hover_thumb(False))
         self._drag = None
+        self._region = None
+        self._thumb_span_cache = None
 
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self._parent_frame.bind_all(sequence, self._wheel, add="+")
@@ -89,13 +91,21 @@ class ScrollArea(tk.Frame):
             return
         width = max(bbox[2], canvas.winfo_width())
         height = max(bbox[3], canvas.winfo_height())
-        canvas.configure(scrollregion=(0, 0, width, height))
+        region = (0, 0, width, height)
+        if region != self._region:
+            self._region = region
+            canvas.configure(scrollregion=region)
         if bbox[3] <= canvas.winfo_height():
             canvas.yview_moveto(0)
 
     def _fit_window(self, event) -> None:
         self._parent_canvas.itemconfigure(self._window, width=event.width)
         self._sync_region()
+        self._thumb_span_cache = None
+        self._sync_thumb(*self._parent_canvas.yview())
+
+    def _resize_thumb(self) -> None:
+        self._thumb_span_cache = None
         self._sync_thumb(*self._parent_canvas.yview())
 
     def _sync_thumb(self, first: str, last: str) -> None:
@@ -104,9 +114,13 @@ class ScrollArea(tk.Frame):
         self._bar.itemconfigure(self._thumb, state="normal" if needs else "hidden")
         if not needs:
             return
+        span = (first, last)
+        if span == self._thumb_span_cache:
+            return
+        self._thumb_span_cache = span
         top, bottom = self._thumb_span(first, last)
         self._bar.coords(
-            self._thumb, *round_points(2, top, BAR_WIDTH - 2, bottom, 2)
+            self._thumb, *round_points(1, top, BAR_WIDTH - 1, bottom, 2)
         )
 
     def _thumb_span(self, first: float, last: float) -> tuple[int, int]:

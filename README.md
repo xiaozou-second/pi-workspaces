@@ -31,9 +31,9 @@ window onto that folder:
   gnome-terminal, alacritty, wezterm and friends.
 - **Your setup, untouched** — it does not embed an agent, open a PTY, or proxy
   model calls. Same models, skills, extensions and approvals as your `pi` CLI.
-- **Native and fast** — ~3,500 lines of Python + Tk, one dependency. No
-  Chromium, no local server, no background daemon. Cold start is ~0.1 s and it
-  idles around 45 MB.
+- **Native and fast** — ~4,200 lines of Python + Tk, zero third-party
+  dependencies. No Chromium, no local server, no background daemon. Cold start
+  is ~0.15 s and it idles around 37 MB.
 
 > Pi Workspaces is a launcher, not an IDE. It hands the right folder and session
 > file back to the CLI you already trust.
@@ -71,7 +71,7 @@ top hit. No indexing step, no database — a session cache keeps it instant.
 | **Workspaces** | Auto-imported from every `cwd` in `~/.pi/agent/sessions`, plus folders added with the picker. Colored initial, session count, pin, rename, remove. Removing only hides it; files are untouched. |
 | **Conversations** | Title (session name or first user message), relative date, message count, model. Pooled cards, newest first, 120 per workspace. |
 | **Open** | New chat, named chat (`pi --name`), or resume a session (`pi --session`). Choose tabs or new windows; the choice is remembered. |
-| **Global search** | Search titles and model names in the current workspace or all of them, with a live result count and `Enter` to open. |
+| **Global search** | Search titles and model names in the current workspace or all of them, with a live result count, a clear button, workspace initials on each hit and `Enter` to open. |
 | **Manage** | Move a conversation to the Recycle Bin / trash, reveal it in Explorer / your file manager, copy its path or ID. |
 | **Desktop shortcuts** | Right-click a workspace → `桌面快捷方式`. A `.lnk` on Windows or a FreeDesktop `.desktop` file on Linux. |
 | **Live pi usage** | Bottom-right shows running `pi` processes and their resident memory. |
@@ -84,27 +84,25 @@ top hit. No indexing step, no database — a session cache keeps it instant.
 ```powershell
 git clone https://github.com/xiaozou-second/pi-workspaces.git
 cd pi-workspaces
-python -m pip install -r requirements.txt
 pythonw app.py
 ```
 
-Needs Python 3.12+, `customtkinter==5.2.2`, `wt.exe` (Windows Terminal) and `pi`
-on `PATH`.
+Needs Python 3.12+ (Tk ships with the official installer), `wt.exe` (Windows
+Terminal) and `pi` on `PATH`. No packages to install.
 
 **Linux (X11 or Wayland)**
 
 ```bash
 git clone https://github.com/xiaozou-second/pi-workspaces.git
 cd pi-workspaces
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python app.py
+python3 app.py
 ```
 
 Needs Python 3.12+ with Tk (`sudo apt install python3-tk`) and a terminal
-emulator. The default terminal comes from `$TERMINAL`, then the desktop setting
-(XFCE `helpers.rc`, GNOME or KDE), then Debian's `x-terminal-emulator`, then the
-first installed terminal. Override it with `TERMINAL=kitty`.
+emulator. No packages to install. The default terminal comes from `$TERMINAL`,
+then the desktop setting (XFCE `helpers.rc`, GNOME or KDE), then Debian's
+`x-terminal-emulator`, then the first installed terminal. Override it with
+`TERMINAL=kitty`.
 
 Refresh the desktop shortcut any time with `python install_shortcuts.py`.
 
@@ -157,7 +155,9 @@ nvm locations).
 
 **Why Tk instead of Electron / Tauri?**
 A launcher does not need a browser engine or a bundled runtime; Tk ships with
-Python. This starts in ~0.1 s and stays out of the way.
+Python. The rounded buttons, panels and search field are drawn directly on Tk
+canvases, so there is no GUI toolkit dependency either. This starts in ~0.15 s
+and stays out of the way.
 
 **Does it work with Claude Code?**
 No; that uses a different session format. See
@@ -169,7 +169,9 @@ No; that uses a different session format. See
 - State: `%LOCALAPPDATA%\pi-workspaces\state.json` (Windows) or
   `$XDG_DATA_HOME/pi-workspaces/state.json` (Linux). Delete the folder to reset.
 - Session cache: `sessions-cache.json` in the same folder, keyed by file size and
-  mtime. Unchanged sessions are not re-parsed.
+  mtime. Unchanged sessions are not re-parsed. A cold scan of ~73 MB of JSONL
+  takes ~90 ms: the file is read once, typed lines are counted in C, and only
+  the head/tail lines are decoded for the title, model and name.
 - Scans walk session folders with one `os.scandir`, keep the parsed cache in
   memory, and check workspace existence in the worker thread — a slow or
   disconnected drive cannot freeze the UI.
@@ -178,12 +180,20 @@ No; that uses a different session format. See
   and hover/selection recolor items instead of reconfiguring child widgets.
 - Scrolling uses a small custom scroll area instead of two scrollbar widgets:
   the wheel works on X11 (Tk reports buttons 4/5 there), the bar is a thin
-  overlay thumb, and startup builds two fewer customtkinter canvases.
-- Session cards are pooled and grown in batches of 8, so large workspaces paint
-  immediately instead of blocking on the full list.
+  overlay thumb, and startup builds two fewer scrollbar widgets.
+- Session cards are pooled and grown in idle slices: 8 cards paint inline, the
+  rest follow on a 1 ms timer under an 8 ms budget. Large workspaces show their
+  first batch in ~2 ms instead of blocking on the full list.
+- The chrome (buttons, segmented controls, search field, rounded panels) is
+  drawn on Tk canvases. Dropping `customtkinter` removed a ~150 ms import and
+  the Pillow/NumPy import chain, so `import app` is ~17 ms.
+- Ellipsis widths are cached per font; repainting a title is a dict lookup, not
+  a Tcl `font measure` call.
+- The window title follows the selected workspace or the search scope.
 - State and cache writes are debounced and skipped when the content is unchanged.
 - pi process stats use the Win32 process API on Windows and `/proc` on Linux; no
-  helper process is spawned. They refresh every 30 s.
+  helper process is spawned. They refresh every 30 s and are posted after the
+  session list, so a process walk never delays the first paint.
 
 ## Development
 
@@ -216,9 +226,8 @@ desktop workbench), [pi-web](https://github.com/agegr/pi-web),
   `~/.config/user-dirs.dirs` (so `~/桌面` works on Chinese locales).
 - Opening a session that is already running in another pi process can write to
   the same file. Close the old window first when in doubt.
-- `sys.modules["numpy"] = None` is intentional: Pillow imports numpy, whose
-  OpenBLAS arenas commit ~750 MB. The launcher never uses numpy, and child pi
-  processes are unaffected.
+- No third-party packages are imported at runtime; `requirements.txt` is
+  intentionally empty.
 - Screenshots use demo sessions and fictional paths.
 
 ## License

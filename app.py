@@ -2,12 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
-# PIL pulls in numpy, whose OpenBLAS arenas commit ~750 MB. The launcher never uses
-# numpy, and child pi processes inherit no changes because this only patches sys.modules.
-sys.modules["numpy"] = None
-
 import ctypes
 import os
 import queue
@@ -21,23 +15,19 @@ import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-import customtkinter as ctk
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
 
 from rows import RowsMixin
 from scroller import ScrollArea
+from widgets import Button, Pill, SearchEntry, Segmented, ask_text, round_corners
 from theme import (
     ACCENT,
     ACCENT_DARK,
     ACCENT_HOVER,
     BG,
     BORDER,
-    CARD,
     CARD_HOVER,
-    CHIP,
-    CHIP_TEXT,
     DIM,
     FONT,
     FONT_FALLBACKS,
@@ -45,6 +35,8 @@ from theme import (
     TITLE_FALLBACKS,
     MUTED,
     PANEL,
+    SPINE,
+    TEAL,
     TEXT,
 )
 
@@ -52,13 +44,11 @@ ICON = Path(__file__).resolve().parent / "assets" / "pi.ico"
 ICON_PNG = Path(__file__).resolve().parent / "assets" / "pi.png"
 ERROR_LOG = core.STATE_DIR / "error.log"
 
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("dark-blue")
 
-
-class PiWorkspaces(RowsMixin, ctk.CTk):
+class PiWorkspaces(RowsMixin, tk.Tk):
     def __init__(self) -> None:
-        super().__init__(fg_color=BG)
+        super().__init__()
+        self.configure(bg=BG)
         self.title(core.APP_NAME)
         self.minsize(1000, 660)
         self.ui_state = core.load_state()
@@ -96,6 +86,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._view_list: list[core.Session] = []
         self._visible_cards: list = []
         self._group_labels: dict[str, tk.Label] = {}
+        self._group_headers: dict[str, tk.Frame] = {}
         self._groups_key: tuple | None = None
         self.search_all = bool(self.ui_state.get("searchAll"))
         self._ws_rows: dict[str, dict] = {}
@@ -108,20 +99,16 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._scan_again = False
         self._exists: dict[str, bool] = {}
         self._reveal_pending = False
+        self._reveal_after: str | None = None
+        self.main_empty = None
 
         self._fonts()
         self._build()
-        self._ctx_menu = tk.Menu(
-            self, tearoff=0, bg=PANEL, fg=TEXT,
-            activebackground=ACCENT, activeforeground=ACCENT_DARK,
-            bd=0, font=(self.font_family, 10),
-        )
+        # Menus and the empty state are only needed on demand; building them
+        # eagerly adds a dozen Tk widgets to a launch the user never sees.
+        self._ctx_menu: tk.Menu | None = None
+        self._settings_menu: tk.Menu | None = None
         self._auto_var = tk.BooleanVar(value=bool(self.ui_state.get("autoDiscover", True)))
-        self._settings_menu = tk.Menu(
-            self, tearoff=0, bg=PANEL, fg=TEXT,
-            activebackground=ACCENT, activeforeground=ACCENT_DARK,
-            bd=0, font=(self.font_family, 10), selectcolor=ACCENT,
-        )
         self._render_all()
         self.bind("<Control-f>", self._focus_search)
         self.bind("<Control-r>", lambda _e: self._scan())
@@ -151,17 +138,13 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.font_family = next((name for name in (FONT, *FONT_FALLBACKS) if name in available), "TkDefaultFont")
         self.font_title = next((name for name in (FONT_TITLE, *TITLE_FALLBACKS) if name in available), self.font_family)
 
-        self.f_title = ctk.CTkFont(self.font_title, 24, "bold")
-        self.f_h1 = ctk.CTkFont(self.font_family, 20, "bold")
-        self.f_h2 = ctk.CTkFont(self.font_family, 14, "bold")
-        self.f_body = ctk.CTkFont(self.font_family, 12)
-        self.f_small = ctk.CTkFont(self.font_family, 11)
-        self.f_tiny = ctk.CTkFont(self.font_family, 10)
-        self.f_button = ctk.CTkFont(self.font_family, 12, "bold")
-        self.f_pi = ctk.CTkFont(self.font_title, 22, "bold")
-        self.f_big_pi = ctk.CTkFont(self.font_title, 64, "bold")
-
-        # Plain Tk fonts: shared by every row, and measurable for pixel ellipsis.
+        # One family, a handful of sizes: every widget shares these fonts, and
+        # the row renderer can measure exact pixel widths for ellipsis.
+        self.k_display = tkfont.Font(family=self.font_title, size=24, weight="bold")
+        self.k_h1 = tkfont.Font(family=self.font_family, size=20, weight="bold")
+        self.k_h2 = tkfont.Font(family=self.font_family, size=14, weight="bold")
+        self.k_small = tkfont.Font(family=self.font_family, size=11)
+        self.k_tiny = tkfont.Font(family=self.font_family, size=10)
         self.k_name = tkfont.Font(family=self.font_family, size=12, weight="bold")
         self.k_count = tkfont.Font(family=self.font_family, size=9)
         self.k_path = tkfont.Font(family=self.font_family, size=9)
@@ -172,6 +155,10 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.k_body = tkfont.Font(family=self.font_family, size=11)
         self.k_group = tkfont.Font(family=self.font_family, size=9, weight="bold")
         self.k_avatar = tkfont.Font(family=self.font_family, size=11, weight="bold")
+        self.k_pi = tkfont.Font(family=self.font_title, size=20, weight="bold")
+        self.k_big_pi = tkfont.Font(family=self.font_title, size=64, weight="bold")
+        self.k_entry = tkfont.Font(family=self.font_family, size=12)
+        self.k_button = tkfont.Font(family=self.font_family, size=12, weight="bold")
 
     def _valid_geometry(self, geom: str) -> bool:
         match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geom)
@@ -206,161 +193,125 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        header = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        header = tk.Frame(self, bg=BG, bd=0, highlightthickness=0)
         header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 8))
         header.grid_columnconfigure(1, weight=1)
 
-        badge = ctk.CTkFrame(header, width=46, height=46, fg_color=ACCENT, corner_radius=15)
+        badge = self._accent_badge(header)
         badge.grid(row=0, column=0, rowspan=2, padx=(0, 13))
-        badge.grid_propagate(False)
-        ctk.CTkLabel(badge, text="π", font=self.f_pi, text_color=ACCENT_DARK).place(
-            relx=0.5, rely=0.5, anchor="center"
-        )
 
-        ctk.CTkLabel(header, text=core.APP_NAME, font=self.f_title, text_color=TEXT, anchor="w").grid(
-            row=0, column=1, sticky="w"
-        )
-        ctk.CTkLabel(
+        tk.Label(
+            header, text=core.APP_NAME, font=self.k_display, fg=TEXT, bg=BG,
+            anchor="w",
+        ).grid(row=0, column=1, sticky="w")
+        tk.Label(
             header,
             text="工作区与对话启动器 · 记录你打开过的项目",
-            font=self.f_small,
-            text_color=DIM,
+            font=self.k_small,
+            fg=DIM,
+            bg=BG,
             anchor="w",
         ).grid(row=1, column=1, sticky="w", pady=(1, 0))
 
-        controls = ctk.CTkFrame(header, fg_color="transparent")
+        controls = tk.Frame(header, bg=BG, bd=0, highlightthickness=0)
         controls.grid(row=0, column=2, rowspan=2, sticky="e")
         self.mode_var = tk.StringVar(value="标签页" if self.ui_state.get("openMode") != "window" else "新窗口")
-        self.mode = ctk.CTkSegmentedButton(
-            controls,
-            values=["标签页", "新窗口"],
-            variable=self.mode_var,
-            command=self._on_mode,
-            font=self.f_small,
-            height=32,
-            width=148,
-            corner_radius=9,
-            fg_color=PANEL,
-            selected_color=CARD_HOVER,
-            selected_hover_color=CARD_HOVER,
-            unselected_color=PANEL,
-            unselected_hover_color=CARD,
-            text_color=TEXT,
+        self.mode = Segmented(
+            controls, ["标签页", "新窗口"], self.mode_var, self._on_mode,
+            width=148, height=32, font=self.k_small,
         )
         self.mode.pack(side="left", padx=(0, 8))
-        self.refresh_btn = ctk.CTkButton(
-            controls,
-            text="刷新",
-            width=66,
-            height=32,
-            corner_radius=9,
-            font=self.f_small,
-            fg_color=PANEL,
-            hover_color=CARD_HOVER,
-            text_color=MUTED,
-            border_width=1,
-            border_color=BORDER,
-            command=self._scan,
+        self.refresh_btn = Button(
+            controls, "刷新", self._scan, width=66, height=32,
+            font=self.k_small, fill=PANEL, hover=CARD_HOVER,
+            text_color=MUTED, outline=BORDER, hover_text_color=TEXT,
         )
         self.refresh_btn.pack(side="left", padx=(0, 8))
-        self.settings_btn = ctk.CTkButton(
-            controls,
-            text="设置",
-            width=62,
-            height=32,
-            corner_radius=9,
-            font=self.f_small,
-            fg_color=PANEL,
-            hover_color=CARD_HOVER,
-            text_color=MUTED,
-            border_width=1,
-            border_color=BORDER,
-            command=self._open_settings,
+        self.settings_btn = Button(
+            controls, "设置", self._open_settings, width=62, height=32,
+            font=self.k_small, fill=PANEL, hover=CARD_HOVER,
+            text_color=MUTED, outline=BORDER, hover_text_color=TEXT,
         )
         self.settings_btn.pack(side="left", padx=(0, 8))
-        self.add_btn = ctk.CTkButton(
-            controls,
-            text="＋ 添加工作区",
-            width=122,
-            height=32,
-            corner_radius=9,
-            font=self.f_button,
-            fg_color=ACCENT,
-            hover_color=ACCENT_HOVER,
+        self.add_btn = Button(
+            controls, "＋ 添加工作区", self._add_workspace, width=122, height=32,
+            font=self.k_button, fill=ACCENT, hover=ACCENT_HOVER,
             text_color=ACCENT_DARK,
-            command=self._add_workspace,
         )
         self.add_btn.pack(side="left")
 
-        body = ctk.CTkFrame(self, fg_color="transparent")
+        body = tk.Frame(self, bg=BG, bd=0, highlightthickness=0)
         body.grid(row=1, column=0, sticky="nsew", padx=18, pady=0)
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
-        sidebar = ctk.CTkFrame(body, fg_color=PANEL, corner_radius=18, width=330)
+        sidebar = tk.Frame(body, bg=PANEL, width=330, bd=0, highlightthickness=0)
         sidebar.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
         sidebar.grid_propagate(False)
         sidebar.grid_rowconfigure(1, weight=1)
         sidebar.grid_columnconfigure(0, weight=1)
 
-        side_head = ctk.CTkFrame(sidebar, fg_color="transparent")
+        side_head = tk.Frame(sidebar, bg=PANEL, bd=0, highlightthickness=0)
         side_head.grid(row=0, column=0, sticky="ew", padx=18, pady=(15, 7))
         side_head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(side_head, text="工作区", font=self.f_h2, text_color=TEXT, anchor="w").grid(
-            row=0, column=0, sticky="w"
-        )
-        self.ws_count = ctk.CTkLabel(
-            side_head, text="0", font=self.f_tiny, text_color=CHIP_TEXT, anchor="center",
-            fg_color=CHIP, corner_radius=8, width=30, height=19,
+        tk.Label(
+            side_head, text="工作区", font=self.k_h2, fg=TEXT, bg=PANEL, anchor="w"
+        ).grid(row=0, column=0, sticky="w")
+        self.ws_count = Pill(
+            side_head, "0", width=32, height=19, font=self.k_tiny,
         )
         self.ws_count.grid(row=0, column=1, sticky="e")
 
         self.ws_scroll = ScrollArea(sidebar, bg=PANEL)
         self.ws_scroll.grid(row=1, column=0, sticky="nsew", padx=9, pady=(0, 4))
-        self.side_hint = ctk.CTkLabel(
+        self.side_hint = tk.Label(
             sidebar,
             text=self._hint_text(),
-            font=self.f_tiny,
-            text_color=DIM,
+            font=self.k_tiny,
+            fg=DIM,
+            bg=PANEL,
             anchor="w",
         )
         self.side_hint.grid(row=2, column=0, sticky="w", padx=20, pady=(0, 13))
 
-        main = ctk.CTkFrame(body, fg_color=PANEL, corner_radius=18)
+        main = tk.Frame(body, bg=PANEL, bd=0, highlightthickness=0)
         main.grid(row=0, column=1, sticky="nsew")
         main.grid_rowconfigure(0, weight=1)
         main.grid_columnconfigure(0, weight=1)
 
-        self.main_content = ctk.CTkFrame(main, fg_color="transparent")
+        self.main_content = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
         self.main_content.grid(row=0, column=0, sticky="nsew")
         self.main_content.grid_columnconfigure(0, weight=1)
         self.main_content.grid_rowconfigure(3, weight=1)
 
-        head = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        head = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         head.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
         head.grid_columnconfigure(1, weight=1)
-        self.main_dot = tk.Frame(head, width=10, height=10, bg=ACCENT, bd=0)
+        self.main_dot = tk.Canvas(
+            head, width=12, height=12, bg=PANEL, bd=0, highlightthickness=0,
+        )
         self.main_dot.grid(row=0, column=0, sticky="w", padx=(0, 9))
-        self.main_title = ctk.CTkLabel(head, text="", font=self.f_h1, text_color=TEXT, anchor="w")
+        self.main_dot.create_oval(1, 1, 11, 11, fill=ACCENT, outline=SPINE)
+        self._main_dot_item = self.main_dot.find_all()[0]
+        self.main_title = tk.Label(
+            head, text="", font=self.k_h1, fg=TEXT, bg=PANEL, anchor="w"
+        )
         self.main_title.grid(row=0, column=1, sticky="w")
-        self.main_path = ctk.CTkLabel(head, text="", font=self.f_small, text_color=DIM, anchor="w")
+        self.main_path = tk.Label(
+            head, text="", font=self.k_small, fg=DIM, bg=PANEL, anchor="w"
+        )
         self.main_path.grid(row=1, column=1, sticky="w", pady=(2, 0))
-        self.main_meta = ctk.CTkLabel(head, text="", font=self.f_small, text_color=MUTED, anchor="w")
+        self.main_meta = tk.Label(
+            head, text="", font=self.k_small, fg=MUTED, bg=PANEL, anchor="w"
+        )
         self.main_meta.grid(row=2, column=1, sticky="w", pady=(5, 0))
 
-        actions = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        actions = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         actions.grid(row=1, column=0, sticky="ew", padx=22, pady=(13, 0))
-        self.btn_new = ctk.CTkButton(
-            actions,
-            text="＋ 新建对话",
-            width=108,
-            height=34,
-            corner_radius=9,
-            font=self.f_button,
-            fg_color=ACCENT,
-            hover_color=ACCENT_HOVER,
+        self.btn_new = Button(
+            actions, "＋ 新建对话", self._new_chat_selected, width=108, height=34,
+            font=self.k_button, fill=ACCENT, hover=ACCENT_HOVER,
             text_color=ACCENT_DARK,
-            command=self._new_chat_selected,
         )
         self.btn_new.pack(side="left")
         self.btn_resume = self._outline_button(actions, "继续最近", self._resume_selected)
@@ -370,110 +321,127 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.btn_shortcut = self._outline_button(actions, "桌面快捷方式", self._shortcut_selected)
         self.btn_shortcut.pack(side="left", padx=(8, 0))
 
-        search_row = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        search_row = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         search_row.grid(row=2, column=0, sticky="ew", padx=22, pady=(13, 0))
         search_row.grid_columnconfigure(0, weight=1)
-        self.search = ctk.CTkEntry(
-            search_row,
-            placeholder_text="搜索对话（标题、模型）",
-            height=34,
-            corner_radius=9,
-            fg_color=CARD,
-            border_color=BORDER,
-            border_width=1,
-            text_color=TEXT,
-            placeholder_text_color=DIM,
-            font=self.f_body,
+        self.search = SearchEntry(
+            search_row, "搜索对话（标题、模型）", height=34, font=self.k_entry,
+            on_clear=self._on_search_clear,
         )
         self.search.grid(row=0, column=0, sticky="ew")
         self.scope_var = tk.StringVar(value="全部工作区" if self.search_all else "本工作区")
-        self.scope = ctk.CTkSegmentedButton(
-            search_row,
-            values=["本工作区", "全部工作区"],
-            variable=self.scope_var,
-            command=self._on_scope,
-            font=self.f_small,
-            height=32,
-            width=168,
-            corner_radius=9,
-            fg_color=PANEL,
-            selected_color=CARD_HOVER,
-            selected_hover_color=CARD_HOVER,
-            unselected_color=PANEL,
-            unselected_hover_color=CARD,
-            text_color=TEXT,
+        self.scope = Segmented(
+            search_row, ["本工作区", "全部工作区"], self.scope_var, self._on_scope,
+            width=168, height=32, font=self.k_small,
         )
         self.scope.grid(row=0, column=1, padx=(8, 0))
-        self.search_count = ctk.CTkLabel(
-            search_row, text="", width=44, font=self.f_tiny, text_color=DIM, anchor="e",
+        self.search_count = tk.Label(
+            search_row, text="", width=6, font=self.k_tiny, fg=DIM, bg=PANEL, anchor="e",
         )
         self.search_count.grid(row=0, column=2, padx=(8, 0))
         self.search.bind("<KeyRelease>", self._schedule_filter)
-        self.search.bind("<Escape>", self._escape)
-        self.search.bind(
-            "<FocusIn>", lambda _e: self.search.configure(border_color=ACCENT)
-        )
-        self.search.bind(
-            "<FocusOut>", lambda _e: self.search.configure(border_color=BORDER)
-        )
+        self.search.bind("<Escape>", lambda e: (self._escape(e), "break")[1])
 
         self.session_scroll = ScrollArea(self.main_content, bg=PANEL)
-        self.session_scroll.grid(row=3, column=0, sticky="nsew", padx=14, pady=(10, 14))
+        self.session_scroll.grid(row=3, column=0, sticky="nsew", padx=18, pady=(10, 18))
 
-        self.main_empty = ctk.CTkFrame(main, fg_color="transparent")
+        status = tk.Frame(self, bg=BG, bd=0, highlightthickness=0)
+        status.grid(row=2, column=0, sticky="ew", padx=26, pady=(7, 10))
+        status.grid_columnconfigure(1, weight=1)
+        self.status_dot = tk.Canvas(
+            status, width=7, height=7, bg=BG, bd=0, highlightthickness=0,
+        )
+        self.status_dot.grid(row=0, column=0, padx=(1, 7))
+        self._status_dot = self.status_dot.create_oval(
+            1, 1, 6, 6, fill=SPINE, outline=""
+        )
+        self.status_left = tk.Label(
+            status, text="正在准备…", font=self.k_tiny, fg=DIM, bg=BG, anchor="w"
+        )
+        self.status_left.grid(row=0, column=1, sticky="w")
+        self.status_right = tk.Label(
+            status, text="", font=self.k_tiny, fg=DIM, bg=BG, anchor="e"
+        )
+        self.status_right.grid(row=0, column=2, sticky="e")
+
+        round_corners(sidebar, radius=16, fill=PANEL, outer=BG)
+        round_corners(main, radius=16, fill=PANEL, outer=BG)
+
+    def _accent_badge(self, parent):
+        """A pink→lilac tile with rounded corners, painted once at startup."""
+        try:
+            scale = max(1.0, min(2.0, self.winfo_fpixels("1i") / 96.0))
+        except Exception:
+            scale = 1.0
+        size = max(40, int(round(46 * scale)))
+        radius = size * 0.33
+        canvas = tk.Canvas(
+            parent, width=size, height=size, bg=BG, bd=0,
+            highlightthickness=0, cursor="arrow",
+        )
+        image = tk.PhotoImage(width=size, height=size)
+        top, bottom = (255, 154, 209), (178, 151, 255)
+        rows = []
+        for y in range(size):
+            row = []
+            for x in range(size):
+                near_x = min(x, size - 1 - x)
+                near_y = min(y, size - 1 - y)
+                outside = (
+                    near_x < radius and near_y < radius
+                    and (radius - near_x) ** 2 + (radius - near_y) ** 2 > radius ** 2
+                )
+                if outside:
+                    row.append(BG)
+                    continue
+                mix = (x + y) / (2 * (size - 1))
+                row.append("#%02x%02x%02x" % tuple(
+                    int(round(a + (b - a) * mix)) for a, b in zip(top, bottom)
+                ))
+            rows.append("{" + " ".join(row) + "}")
+        image.put(" ".join(rows))
+        canvas.create_image(0, 0, image=image, anchor="nw")
+        canvas.create_text(
+            size / 2, size / 2, text="π", font=self.k_pi,
+            fill=ACCENT_DARK, anchor="center",
+        )
+        canvas._gradient = image
+        return canvas
+
+    def _ensure_empty_state(self):
+        if self.main_empty is not None:
+            return
+        main = self.main_content.master
+        self.main_empty = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
         self.main_empty.grid(row=0, column=0, sticky="nsew")
         self.main_empty.grid_remove()
-        ctk.CTkLabel(self.main_empty, text="π", font=self.f_big_pi, text_color=ACCENT).place(
-            relx=0.5, rely=0.36, anchor="center"
-        )
-        ctk.CTkLabel(
-            self.main_empty, text="还没有工作区", font=self.f_h1, text_color=TEXT
+        tk.Label(
+            self.main_empty, text="π", font=self.k_big_pi, fg=ACCENT, bg=PANEL
+        ).place(relx=0.5, rely=0.36, anchor="center")
+        tk.Label(
+            self.main_empty, text="还没有工作区", font=self.k_h1, fg=TEXT, bg=PANEL
         ).place(relx=0.5, rely=0.47, anchor="center")
-        ctk.CTkLabel(
+        tk.Label(
             self.main_empty,
             text="点击右上角「添加工作区」，或直接运行 pi 生成第一个会话。",
-            font=self.f_body,
-            text_color=DIM,
+            font=self.k_small,
+            fg=DIM,
+            bg=PANEL,
         ).place(relx=0.5, rely=0.53, anchor="center")
-        ctk.CTkButton(
-            self.main_empty,
-            text="＋ 添加工作区",
-            width=130,
-            height=36,
-            corner_radius=10,
-            font=self.f_button,
-            fg_color=ACCENT,
-            hover_color=ACCENT_HOVER,
-            text_color=ACCENT_DARK,
-            command=self._add_workspace,
+        Button(
+            self.main_empty, "＋ 添加工作区", self._add_workspace,
+            width=130, height=36, radius=10, font=self.k_button,
+            fill=ACCENT, hover=ACCENT_HOVER, text_color=ACCENT_DARK,
         ).place(relx=0.5, rely=0.61, anchor="center")
-
-        status = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
-        status.grid(row=2, column=0, sticky="ew", padx=26, pady=(7, 10))
-        status.grid_columnconfigure(0, weight=1)
-        self.status_left = ctk.CTkLabel(
-            status, text="正在准备…", font=self.f_tiny, text_color=DIM, anchor="w"
-        )
-        self.status_left.grid(row=0, column=0, sticky="w")
-        self.status_right = ctk.CTkLabel(
-            status, text="", font=self.f_tiny, text_color=DIM, anchor="e"
-        )
-        self.status_right.grid(row=0, column=1, sticky="e")
+        for label in getattr(main, "_corner_labels", ()):
+            label.lift()
 
     def _outline_button(self, parent, text, command):
-        return ctk.CTkButton(
-            parent,
-            text=text,
-            width=94,
-            height=34,
-            corner_radius=9,
-            font=self.f_small,
-            fg_color="transparent",
-            hover_color=CARD_HOVER,
-            text_color=MUTED,
-            border_width=1,
-            border_color=BORDER,
-            command=command,
+        width = max(94, self.k_small.measure(text) + 18)
+        return Button(
+            parent, text, command, width=width, height=34,
+            font=self.k_small, fill=PANEL, hover=CARD_HOVER,
+            text_color=MUTED, outline=BORDER, hover_text_color=TEXT,
         )
 
     # ------------------------------------------------------------------- data
@@ -544,12 +512,18 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.refresh_btn.configure(state="disabled", text="扫描中")
         self.add_btn.configure(state="disabled")
         self._set_status("正在扫描会话…")
-        paths = [
+        threading.Thread(
+            target=self._scan_worker,
+            args=(self._state_paths(),),
+            daemon=True,
+        ).start()
+
+    def _state_paths(self) -> list[str]:
+        return [
             str(item.get("path") or "")
             for item in self.ui_state.get("workspaces", [])
             if isinstance(item, dict)
         ]
-        threading.Thread(target=self._scan_worker, args=(paths,), daemon=True).start()
 
     def _maybe_rescan(self) -> None:
         if self._scan_again:
@@ -559,11 +533,13 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
     def _scan_worker(self, paths: list[str]) -> None:
         try:
             sessions = core.scan_sessions()
-            stats = core.pi_process_stats()
             exists = core.existing_paths(paths + [s.cwd for s in sessions])
+            # Post the list before the process stats: walking every process can
+            # take 100-200 ms on Windows, and it must not delay the first paint.
             self.queue.put(
-                {"kind": "scan", "sessions": sessions, "stats": stats, "exists": exists}
+                {"kind": "scan", "sessions": sessions, "exists": exists}
             )
+            self.queue.put({"kind": "stats", "data": core.pi_process_stats()})
         except Exception as exc:  # keep the UI alive on bad session files
             self.queue.put({"kind": "error", "error": str(exc)})
 
@@ -630,7 +606,8 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             self._render_all()
         if self._reveal_pending:
             self._reveal_selected()
-        self._set_stats(item.get("stats"))
+        if "stats" in item:
+            self._set_stats(item.get("stats"))
         self._set_status(f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话")
         self._maybe_rescan()
 
@@ -650,12 +627,17 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
     def _set_stats(self, stats) -> None:
         if stats is None:
             self.status_right.configure(text="pi 运行中 —")
+            live = False
         else:
             count, mb = stats
             self.status_right.configure(text=f"pi 运行中 {count} 个 · {mb:.0f} MB")
+            live = count > 0
+        self.status_dot.itemconfigure(
+            self._status_dot, fill=TEAL if live else SPINE
+        )
 
     def _set_status(self, text: str, color: str = DIM) -> None:
-        self.status_left.configure(text=text, text_color=color)
+        self.status_left.configure(text=text, fg=color)
 
     def _flash(self, text: str) -> None:
         self._flash_id += 1
@@ -712,12 +694,21 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
 
     # ------------------------------------------------------------------ menus
 
+    def _context_menu(self) -> tk.Menu:
+        if self._ctx_menu is None:
+            self._ctx_menu = tk.Menu(
+                self, tearoff=0, bg=PANEL, fg=TEXT,
+                activebackground=ACCENT, activeforeground=ACCENT_DARK,
+                bd=0, font=(self.font_family, 10),
+            )
+        return self._ctx_menu
+
     def _workspace_menu(self, event, key: str) -> None:
         self._select(key)
         ws = self.by_key.get(key)
         if not ws:
             return
-        menu = self._ctx_menu
+        menu = self._context_menu()
         menu.delete(0, "end")
         menu.add_command(label="新建对话", command=lambda: self._new_chat(key))
         menu.add_command(label="新建命名对话…", command=lambda: self._new_named_chat(key))
@@ -746,7 +737,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             menu.grab_release()
 
     def _session_menu(self, event, session: core.Session) -> None:
-        menu = self._ctx_menu
+        menu = self._context_menu()
         menu.delete(0, "end")
         menu.add_command(label="打开", command=lambda: self._open_session(session))
         menu.add_command(label="在资源管理器中显示", command=lambda: self._reveal_session(session))
@@ -762,16 +753,19 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
     # ---------------------------------------------------------------- actions
 
     def _on_mode(self, value: str) -> None:
+        if self.mode_var.get() != value:
+            self.mode.set(value)
         self.ui_state["openMode"] = "tab" if value == "标签页" else "window"
         self._save_state()
 
     def _hint_text(self) -> str:
         if self.ui_state.get("autoDiscover", True):
-            return "自动记录 pi 会话所在的工作区"
+            return "F5 刷新 · Ctrl+F 搜索 · 右键更多"
         return "自动发现已关闭 · 可在「设置」中开启"
 
     def _on_scope(self, value: str) -> None:
-        self.scope_var.set(value)
+        if self.scope_var.get() != value:
+            self.scope.set(value)
         self.search_all = value == "全部工作区"
         self.ui_state["searchAll"] = self.search_all
         self._save_state()
@@ -790,19 +784,40 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._reveal_ws_row(keys[index])
 
     def _reveal_ws_row(self, key: str) -> None:
+        """Scroll a row into view without flushing the whole idle queue.
+
+        `update_idletasks()` made every click wait for pending text eliding and
+        layout (~16 ms with a full card list). The sidebar geometry is already
+        settled by the time a selection happens, so the scroll can run on idle.
+        """
+        if self._ws_rows.get(key) is None:
+            return
+        if self._reveal_after is not None:
+            try:
+                self.after_cancel(self._reveal_after)
+            except Exception:
+                pass
+        self._reveal_after = self.after_idle(lambda: self._scroll_ws_into_view(key))
+
+    def _scroll_ws_into_view(self, key: str) -> None:
+        self._reveal_after = None
         entry = self._ws_rows.get(key)
         if entry is None:
             return
         try:
+            frame = entry["frame"]
+            if frame.winfo_width() <= 1:
+                # Packing happened a moment ago; try once geometry has settled.
+                self._reveal_after = self.after(8, lambda: self._scroll_ws_into_view(key))
+                return
             canvas = self.ws_scroll._parent_canvas
-            self.update_idletasks()
             content = max(1, self.ws_scroll.winfo_height())
             view = canvas.winfo_height()
             if view <= 40 or content <= view:
                 return
             top = canvas.canvasy(0)
-            row_y = entry["frame"].winfo_y()
-            row_bottom = row_y + entry["frame"].winfo_height()
+            row_y = frame.winfo_y()
+            row_bottom = row_y + frame.winfo_height()
             margin = 8
             if row_y < top:
                 canvas.yview_moveto(max(0.0, (row_y - margin) / content))
@@ -831,6 +846,12 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._new_chat_selected()
 
     def _fill_settings_menu(self) -> tk.Menu:
+        if self._settings_menu is None:
+            self._settings_menu = tk.Menu(
+                self, tearoff=0, bg=PANEL, fg=TEXT,
+                activebackground=ACCENT, activeforeground=ACCENT_DARK,
+                bd=0, font=(self.font_family, 10), selectcolor=ACCENT,
+            )
         menu = self._settings_menu
         menu.delete(0, "end")
         self._auto_var.set(bool(self.ui_state.get("autoDiscover", True)))
@@ -957,10 +978,10 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         ws = self._selected()
         if not ws:
             return
-        dialog = ctk.CTkInputDialog(
-            text="输入工作区显示名称：", title="重命名工作区", font=self.f_body
+        name = ask_text(
+            self, "重命名工作区", "输入工作区显示名称：", self.k_body,
+            initial=ws.custom_name or ws.name,
         )
-        name = dialog.get_input()
         if name is None:
             return
         item = self._state_ws(ws.key)
@@ -1066,8 +1087,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         ws = self.by_key.get(key)
         if not ws:
             return
-        dialog = ctk.CTkInputDialog(text="会话名称：", title="新建命名对话", font=self.f_body)
-        name = dialog.get_input()
+        name = ask_text(self, "新建命名对话", "会话名称：", self.k_body)
         if name and name.strip():
             self._new_chat(key, name.strip())
 

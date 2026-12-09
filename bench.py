@@ -1,6 +1,6 @@
 """Measure startup, selection and filtering costs."""
 
-import sys, tempfile, time
+import subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -13,6 +13,14 @@ core.CACHE_PATH = Path(tmp) / "cache.json"
 
 import app
 from theme import MAX_SESSION_CARDS
+
+t = time.perf_counter()
+subprocess.run(
+    [sys.executable, "-c", "import app"],
+    cwd=str(Path(__file__).resolve().parent),
+    check=True,
+)
+print("cold import", round(time.perf_counter() - t, 3))
 
 t0 = time.perf_counter()
 a = app.PiWorkspaces()
@@ -64,6 +72,13 @@ t = time.perf_counter()
 for _ in range(10):
     core.scan_sessions()
 print("session scan ms", round((time.perf_counter() - t) * 100, 1))
+
+# Clear the in-memory cache and point at a fresh file to measure a first parse.
+core._SCAN_CACHE = None
+core.CACHE_PATH = Path(tmp) / "cold-cache.json"
+t = time.perf_counter()
+core.scan_sessions()
+print("cold scan ms", round((time.perf_counter() - t) * 1000, 1))
 
 t = time.perf_counter()
 for _ in range(10):

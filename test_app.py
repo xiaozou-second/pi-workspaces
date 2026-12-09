@@ -362,6 +362,75 @@ label = next(iter(a._group_labels.values()))
 assert label.cget("text").count(" · ") == 1
 print("canvas cards ok")
 
+# Pixel ellipsis must fit the requested width and leave short text untouched.
+from theme import elide, elide_middle
+
+for text in ("A short title", "很长的中文标题" * 6, "mixed 中英 text " * 4):
+    for width in (24, 60, 160, 420):
+        clipped = elide(a.k_title, text, width)
+        if a.k_title.measure(text) <= width:
+            assert clipped == text, (text, clipped)
+        assert a.k_title.measure(clipped) <= width, (clipped, width)
+        middle = elide_middle(a.k_sub, text, width)
+        assert a.k_sub.measure(middle) <= width, (middle, width)
+print("ellipsis ok")
+
+# The drawn search field keeps the placeholder out of get() and handles text.
+a.search.delete(0, "end")
+a.search._activate_placeholder()
+assert a.search.get() == ""
+a.search.insert(0, "probe")
+assert a.search.get() == "probe"
+assert a.search._clear_visible
+a.search._do_clear()
+assert a.search.get() == "" and not a.search._clear_visible
+a.search._activate_placeholder()
+
+# Segmented controls redraw from the same variable the app persists.
+scope_before = a.scope_var.get()
+a.scope.set("全部工作区")
+assert a.scope_var.get() == "全部工作区"
+a.scope.set(scope_before)
+assert a.refresh_btn.cget("state") == "normal"
+a.refresh_btn.configure(state="disabled")
+assert a.refresh_btn.cget("state") == "disabled"
+a.refresh_btn.configure(state="normal")
+print("widgets ok")
+
+# Session files written with spaced JSON still yield a title and model.
+spaced = Path(tmp) / "spaced.jsonl"
+spaced.write_text(
+    "\n".join([
+        json.dumps({"type": "session", "id": "spaced", "cwd": str(ws.path), "timestamp": "2026-12-07T00:00:00Z"}),
+        json.dumps({"type": "message", "message": {"role": "user", "content": "Spaced title"}}),
+        json.dumps({"type": "message", "message": {"role": "assistant", "model": "m-spaced"}}),
+    ]) + "\n",
+    encoding="utf-8",
+)
+spaced_data = core.parse_session(spaced, spaced.stat())
+assert spaced_data and spaced_data["title"] == "Spaced title", spaced_data
+assert spaced_data["model"] == "m-spaced", spaced_data
+print("spaced json ok")
+
+# Line-start counting must ignore a message body that mentions the type, and
+# trailing session_info/model_change records must win.
+tricky = Path(tmp) / "tricky.jsonl"
+tricky.write_text(
+    "\n".join([
+        json.dumps({"type": "session", "id": "tricky", "cwd": str(ws.path), "timestamp": "2026-12-07T00:00:00Z"}),
+        json.dumps({"type": "message", "message": {"role": "user", "content": 'example: {"type":"message"}'}}),
+        json.dumps({"type": "message", "message": {"role": "assistant", "model": "m-first"}}),
+        json.dumps({"type": "session_info", "name": "Renamed at end"}),
+        json.dumps({"type": "model_change", "modelId": "m-last"}),
+    ]) + "\n",
+    encoding="utf-8",
+)
+tricky_data = core.parse_session(tricky, tricky.stat())
+assert tricky_data and tricky_data["messages"] == 2, tricky_data
+assert tricky_data["name"] == "Renamed at end", tricky_data
+assert tricky_data["model"] == "m-last", tricky_data
+print("parser edge cases ok")
+
 # Settings toggle auto-discovery and persist it.
 menu = a._fill_settings_menu()
 labels = [
