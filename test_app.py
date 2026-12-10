@@ -16,7 +16,7 @@ core.CACHE_PATH = Path(tmp) / "cache.json"
 
 import app
 
-from theme import CARD, CARD_BATCH, CARD_HOVER, MAX_SESSION_CARDS
+from theme import CARD, CARD_BATCH, CARD_HOVER, DIM, MAX_SESSION_CARDS, PANEL, TEXT
 
 a = app.PiWorkspaces()
 a.geometry("1200x780+3000+3000")
@@ -337,6 +337,44 @@ assert shown and row["name_text"].startswith(shown.rstrip("…"))
 assert row["frame"].bind("<ButtonRelease-3>") and not row["frame"].bind("<Button-3>")
 assert row["frame"].itemcget(row["chip_text"], "text") == f"{len(row['ws'].sessions)} 会话"
 print("avatars ok")
+
+# Selecting the first row must not force a full layout; off-screen rows still
+# scroll into view, and arrow-key moves ask for at most one reveal.
+idle_calls = []
+real_idle = a.update_idletasks
+a.update_idletasks = lambda *args: idle_calls.append(1)
+try:
+    first, second = a.workspaces[0].key, a.workspaces[1].key
+    a._select(second)
+    a.ws_scroll._parent_canvas.yview_moveto(0)
+    idle_calls.clear()
+    a._select(first)
+    assert not idle_calls, f"top row forced layout {len(idle_calls)}x"
+    idle_calls.clear()
+    a._move_selection(1)
+    assert len(idle_calls) == 1, f"move revealed {len(idle_calls)}x"
+finally:
+    a.update_idletasks = real_idle
+
+# Canvas buttons keep the text/state API the bar relies on.
+from widgets import CanvasButton
+clicked = []
+probe_btn = CanvasButton(
+    a, "改", lambda: clicked.append(1), width=60, height=30,
+    font=a.f_small, bg=PANEL, fg_color=CARD, hover_color=CARD_HOVER,
+    text_color=TEXT,
+)
+assert probe_btn.cget("text") == "改" and probe_btn.cget("state") == "normal"
+probe_btn.configure(text="测试", state="disabled")
+assert probe_btn.cget("text") == "测试" and probe_btn.cget("state") == "disabled"
+assert probe_btn.itemcget(probe_btn._label, "fill") == DIM
+probe_btn._clicked()
+assert not clicked, "disabled button ran"
+probe_btn.configure(state="normal")
+probe_btn._clicked()
+assert clicked == [1]
+probe_btn.destroy()
+print("buttons ok")
 
 # Cards are a single canvas each: text is elided into items and hover repaints
 # in place instead of reconfiguring five child widgets.

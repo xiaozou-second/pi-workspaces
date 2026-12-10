@@ -47,6 +47,7 @@ from theme import (
     PANEL,
     TEXT,
 )
+from widgets import CanvasButton
 
 ICON = Path(__file__).resolve().parent / "assets" / "pi.ico"
 ICON_PNG = Path(__file__).resolve().parent / "assets" / "pi.png"
@@ -109,6 +110,9 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self._exists: dict[str, bool] = {}
         self._reveal_pending = False
 
+        # One hidden plain label primes Tk's label/font path; without it every
+        # later CTkLabel costs ~10x more on X11 (fontconfig resolves per widget).
+        self._font_warm = tk.Label(self)
         self._fonts()
         self._build()
         self._ctx_menu = tk.Menu(
@@ -206,7 +210,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        header = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        header = tk.Frame(self, bg=BG, bd=0, highlightthickness=0)
         header.grid(row=0, column=0, sticky="ew", padx=24, pady=(16, 8))
         header.grid_columnconfigure(1, weight=1)
 
@@ -228,7 +232,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             anchor="w",
         ).grid(row=1, column=1, sticky="w", pady=(1, 0))
 
-        controls = ctk.CTkFrame(header, fg_color="transparent")
+        controls = tk.Frame(header, bg=BG, bd=0, highlightthickness=0)
         controls.grid(row=0, column=2, rowspan=2, sticky="e")
         self.mode_var = tk.StringVar(value="标签页" if self.ui_state.get("openMode") != "window" else "新窗口")
         self.mode = ctk.CTkSegmentedButton(
@@ -248,51 +252,54 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             text_color=TEXT,
         )
         self.mode.pack(side="left", padx=(0, 8))
-        self.refresh_btn = ctk.CTkButton(
+        self.refresh_btn = CanvasButton(
             controls,
-            text="刷新",
+            "刷新",
+            self._scan,
             width=66,
             height=32,
-            corner_radius=9,
+            radius=9,
             font=self.f_small,
+            bg=BG,
             fg_color=PANEL,
             hover_color=CARD_HOVER,
             text_color=MUTED,
             border_width=1,
             border_color=BORDER,
-            command=self._scan,
         )
         self.refresh_btn.pack(side="left", padx=(0, 8))
-        self.settings_btn = ctk.CTkButton(
+        self.settings_btn = CanvasButton(
             controls,
-            text="设置",
+            "设置",
+            self._open_settings,
             width=62,
             height=32,
-            corner_radius=9,
+            radius=9,
             font=self.f_small,
+            bg=BG,
             fg_color=PANEL,
             hover_color=CARD_HOVER,
             text_color=MUTED,
             border_width=1,
             border_color=BORDER,
-            command=self._open_settings,
         )
         self.settings_btn.pack(side="left", padx=(0, 8))
-        self.add_btn = ctk.CTkButton(
+        self.add_btn = CanvasButton(
             controls,
-            text="＋ 添加工作区",
+            "＋ 添加工作区",
+            self._add_workspace,
             width=122,
             height=32,
-            corner_radius=9,
+            radius=9,
             font=self.f_button,
+            bg=BG,
             fg_color=ACCENT,
             hover_color=ACCENT_HOVER,
             text_color=ACCENT_DARK,
-            command=self._add_workspace,
         )
         self.add_btn.pack(side="left")
 
-        body = ctk.CTkFrame(self, fg_color="transparent")
+        body = tk.Frame(self, bg=BG, bd=0, highlightthickness=0)
         body.grid(row=1, column=0, sticky="nsew", padx=18, pady=0)
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
@@ -303,7 +310,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         sidebar.grid_rowconfigure(1, weight=1)
         sidebar.grid_columnconfigure(0, weight=1)
 
-        side_head = ctk.CTkFrame(sidebar, fg_color="transparent")
+        side_head = tk.Frame(sidebar, bg=PANEL, bd=0, highlightthickness=0)
         side_head.grid(row=0, column=0, sticky="ew", padx=18, pady=(15, 7))
         side_head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(side_head, text="工作区", font=self.f_h2, text_color=TEXT, anchor="w").grid(
@@ -331,12 +338,12 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         main.grid_rowconfigure(0, weight=1)
         main.grid_columnconfigure(0, weight=1)
 
-        self.main_content = ctk.CTkFrame(main, fg_color="transparent")
+        self.main_content = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
         self.main_content.grid(row=0, column=0, sticky="nsew")
         self.main_content.grid_columnconfigure(0, weight=1)
         self.main_content.grid_rowconfigure(3, weight=1)
 
-        head = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        head = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         head.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
         head.grid_columnconfigure(1, weight=1)
         self.main_dot = tk.Frame(head, width=10, height=10, bg=ACCENT, bd=0)
@@ -348,19 +355,20 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.main_meta = ctk.CTkLabel(head, text="", font=self.f_small, text_color=MUTED, anchor="w")
         self.main_meta.grid(row=2, column=1, sticky="w", pady=(5, 0))
 
-        actions = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        actions = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         actions.grid(row=1, column=0, sticky="ew", padx=22, pady=(13, 0))
-        self.btn_new = ctk.CTkButton(
+        self.btn_new = CanvasButton(
             actions,
-            text="＋ 新建对话",
+            "＋ 新建对话",
+            self._new_chat_selected,
             width=108,
             height=34,
-            corner_radius=9,
+            radius=9,
             font=self.f_button,
+            bg=PANEL,
             fg_color=ACCENT,
             hover_color=ACCENT_HOVER,
             text_color=ACCENT_DARK,
-            command=self._new_chat_selected,
         )
         self.btn_new.pack(side="left")
         self.btn_resume = self._outline_button(actions, "继续最近", self._resume_selected)
@@ -370,7 +378,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.btn_shortcut = self._outline_button(actions, "桌面快捷方式", self._shortcut_selected)
         self.btn_shortcut.pack(side="left", padx=(8, 0))
 
-        search_row = ctk.CTkFrame(self.main_content, fg_color="transparent")
+        search_row = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         search_row.grid(row=2, column=0, sticky="ew", padx=22, pady=(13, 0))
         search_row.grid_columnconfigure(0, weight=1)
         self.search = ctk.CTkEntry(
@@ -420,7 +428,7 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.session_scroll = ScrollArea(self.main_content, bg=PANEL)
         self.session_scroll.grid(row=3, column=0, sticky="nsew", padx=14, pady=(10, 14))
 
-        self.main_empty = ctk.CTkFrame(main, fg_color="transparent")
+        self.main_empty = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
         self.main_empty.grid(row=0, column=0, sticky="nsew")
         self.main_empty.grid_remove()
         ctk.CTkLabel(self.main_empty, text="π", font=self.f_big_pi, text_color=ACCENT).place(
@@ -435,20 +443,21 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             font=self.f_body,
             text_color=DIM,
         ).place(relx=0.5, rely=0.53, anchor="center")
-        ctk.CTkButton(
+        CanvasButton(
             self.main_empty,
-            text="＋ 添加工作区",
+            "＋ 添加工作区",
+            self._add_workspace,
             width=130,
             height=36,
-            corner_radius=10,
+            radius=10,
             font=self.f_button,
+            bg=PANEL,
             fg_color=ACCENT,
             hover_color=ACCENT_HOVER,
             text_color=ACCENT_DARK,
-            command=self._add_workspace,
         ).place(relx=0.5, rely=0.61, anchor="center")
 
-        status = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        status = tk.Frame(self, bg=BG, bd=0, highlightthickness=0)
         status.grid(row=2, column=0, sticky="ew", padx=26, pady=(7, 10))
         status.grid_columnconfigure(0, weight=1)
         self.status_left = ctk.CTkLabel(
@@ -461,19 +470,20 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
         self.status_right.grid(row=0, column=1, sticky="e")
 
     def _outline_button(self, parent, text, command):
-        return ctk.CTkButton(
+        return CanvasButton(
             parent,
-            text=text,
+            text,
+            command,
             width=94,
             height=34,
-            corner_radius=9,
+            radius=9,
             font=self.f_small,
-            fg_color="transparent",
+            bg=PANEL,
+            fg_color=PANEL,
             hover_color=CARD_HOVER,
             text_color=MUTED,
             border_width=1,
             border_color=BORDER,
-            command=command,
         )
 
     # ------------------------------------------------------------------- data
@@ -787,7 +797,6 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             index = -1 if delta > 0 else len(keys)
         index = max(0, min(index + delta, len(keys) - 1))
         self._select(keys[index])
-        self._reveal_ws_row(keys[index])
 
     def _reveal_ws_row(self, key: str) -> None:
         entry = self._ws_rows.get(key)
@@ -795,6 +804,14 @@ class PiWorkspaces(RowsMixin, ctk.CTk):
             return
         try:
             canvas = self.ws_scroll._parent_canvas
+            # The top row is already on screen; forcing layout just to confirm
+            # costs a full redraw (the first one dominates startup).
+            if (
+                self.workspaces
+                and key == self.workspaces[0].key
+                and canvas.yview()[0] <= 0.001
+            ):
+                return
             self.update_idletasks()
             content = max(1, self.ws_scroll.winfo_height())
             view = canvas.winfo_height()
