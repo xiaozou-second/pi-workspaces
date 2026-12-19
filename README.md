@@ -108,6 +108,7 @@ your history on its own.
 | **Views & keys** | `对话 / Git / 统计` share the main panel; `Ctrl+1/2/3` switch them, `Ctrl+G` toggles Git, `Ctrl+P` opens the command palette. |
 | **Editor / shell** | Right-click a workspace → `在编辑器中打开` (VS Code, Cursor, VSCodium, Zed, Sublime…), `在终端中打开` (a plain shell, no pi) or `复制工作区路径`. |
 | **Quick switcher** | `Ctrl+P` filters workspaces, recent conversations and 16 commands (新建对话、预览、Git 管理、使用统计、切换时间范围、只看收藏…) as you type; `Enter` runs the top hit. |
+| **Relevance search & related** | Searches are BM25-ranked offline (`rank.py`, CJK bigrams + English words, cached term vectors) instead of substring order; the preview card and the phone's session sheet list 相关对话 — conversations sharing the most vocabulary with the one you're looking at. |
 | **Filters & preview** | Time-range chip in the search row (`全部时间 / 近 7 天 / 近 30 天`); `Space` opens a preview card (first prompt, last line, touched files, copy Markdown); big workspaces show `还有 N 条未显示` with `显示更多` (+120 cards). |
 | **Auto-clean old sessions** | Settings → `清理老会话…`: after N days of inactivity, move sessions into `~/.pi/agent/sessions-archive` (restorable) or to the recycle bin; runs once a day at most, skips sessions a running `pi` still holds, prunes empty session folders and shows archive size. `已归档会话…` lists the archive with restore / restore-all / delete. |
 | **Autostart** | Settings → `开机自启动` writes the Startup shortcut (Windows) or `~/.config/autostart` entry (Linux). |
@@ -185,6 +186,7 @@ What the phone page does:
 - **Keep-alive** — the APK starts a `dataSync` foreground service while a chat
   stream is open, so Android is less likely to kill the SSE connection during a
   long run (a "Pi 远控运行中" notification stays in the shade).
+- **Drafts & resilient input** — the composer keeps per-session drafts in `localStorage`, so leaving a chat or reloading the page restores what you typed; a failed send puts the text back and removes the optimistic bubble instead of losing it.
 - **Search & misc** — the search box runs full-text search over session JSONL
   (`/api/search`) when the query is 2+ characters; tool output that looks like a
   unified diff is coloured; queued follow-ups show a pill with a clear button; a

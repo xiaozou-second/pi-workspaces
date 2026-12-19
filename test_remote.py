@@ -191,6 +191,13 @@ try:
     assert hit["path"] == str(session_file) and "needle" in hit["snippet"], hit
     code, data = call("/api/search?q=x")
     assert code == 200 and data["results"] == []
+    assert "score" in hit
+
+    # ---------- related sessions ----------
+    code, data = call("/api/session/related?path=" + urllib.parse.quote(str(session_file)))
+    assert code == 200 and data["related"] == [], data
+    code, data = call("/api/session/related?path=" + urllib.parse.quote(str(session_file) + ".nope"))
+    assert code == 400, (code, data)
 
     # ---------- files & git ----------
     import subprocess as _sp

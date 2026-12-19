@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TESTS = ("test_app.py", "test_remote.py")
+TESTS = ("test_app.py", "test_remote.py", "test_rank.py")
 
 
 def main() -> int:

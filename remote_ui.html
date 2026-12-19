@@ -401,6 +401,10 @@ html[data-theme="dark"] .diff-hunk{color:#b79cff}
 .sheet-bar-title{font-size:13px;font-weight:800;color:var(--dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-view{border:1px solid var(--border);border-radius:14px;background:var(--code-bg);padding:10px 12px;max-height:60dvh;overflow:auto;margin-bottom:10px}
 .file-view pre{margin:0;font:12.5px/1.55 var(--mono);color:var(--code-text);white-space:pre}
+.related-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:10px 12px;margin-bottom:8px;border-radius:14px;background:var(--card-soft);border:1px solid var(--border)}
+.related-row .title{font-size:14px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.related-row .meta{font-size:12px;color:var(--dim);margin-top:2px}
+.search-hit mark{background:var(--seg-on);color:var(--text);border-radius:4px;padding:0 2px}
 .muted-note{font-size:12px;color:var(--dim);margin:2px 2px 10px}
 .ws-actions + .ws-actions{padding-top:0}
 .hidden{display:none!important}
@@ -954,9 +958,16 @@ async function copySessionMarkdown(s) {
   } catch (e) { toast(e.message); }
 }
 async function openSessionPreview(s) {
-  let info;
-  try { info = await api("/api/session/intro?path=" + encodeURIComponent(s.path)); }
-  catch (e) { toast(e.message); return; }
+  let info, related = [];
+  try {
+    const url = "/api/session/intro?path=" + encodeURIComponent(s.path);
+    const [introRes] = await Promise.all([
+      api(url),
+      api("/api/session/related?path=" + encodeURIComponent(s.path))
+        .then((d) => { related = d.related || []; }).catch(() => {}),
+    ]);
+    info = introRes;
+  } catch (e) { toast(e.message); return; }
   openSheet((body) => {
     sheetBar(body, sessionTitle(s), () => openSessionMenu(workspaceOf(s), s));
     if (info.first) { sheetTitle(body, "首条提问"); body.appendChild(el("div", "file-view", info.first)); }
@@ -965,7 +976,19 @@ async function openSessionPreview(s) {
       sheetTitle(body, "改动文件");
       for (const f of info.files) body.appendChild(el("div", "muted-note", f));
     }
-    if (!info.first && !info.last) body.appendChild(el("div", "empty", "没有可预览的内容"));
+    if (related.length) {
+      sheetTitle(body, "相关对话");
+      for (const r of related) {
+        const row = el("button", "related-row");
+        const t = el("div", "t");
+        t.appendChild(el("div", "title", r.title || r.name || "未命名对话"));
+        t.appendChild(el("div", "meta", `${shortPath(r.cwd)} · ${fmtTime(r.updated)}`));
+        row.appendChild(t);
+        row.onclick = () => openSessionPreview(r);
+        body.appendChild(row);
+      }
+    }
+    if (!info.first && !info.last && !related.length) body.appendChild(el("div", "empty", "没有可预览的内容"));
   }, true);
 }
 function workspaceOf(s) {
@@ -1197,8 +1220,10 @@ function matchesQuery(ws, s) {
     .filter(Boolean).join("\n").toLowerCase();
   return hay.includes(q);
 }
-function renderWorkspaces() {
+function renderWorkspaces(keepScroll = false) {
   const box = $("workspaces");
+  const scroller = box.closest("main") || document.scrollingElement;
+  const scrollTop = keepScroll ? scroller.scrollTop : 0;
   box.innerHTML = "";
   const favOk = (s) => !favOnly || isFav(s);
   const shown = workspaces.filter((ws) =>
@@ -1316,6 +1341,7 @@ function renderWorkspaces() {
     wrap.append(head, body);
     box.appendChild(wrap);
   }
+  if (keepScroll) scroller.scrollTop = scrollTop;
 }
 async function loadWorkspaces() {
   try {
@@ -1324,9 +1350,9 @@ async function loadWorkspaces() {
     favSet = new Set(data.favorites || []);
     aliasMap = data.aliases || {};
     hideLogin();
-    if (livePanelOpen) { livePanelOpen = false; setTab(false); }
-    if (query.trim().length >= 2 && !livePanelOpen) runSearch(query.trim());
-    else renderWorkspaces();
+    if (livePanelOpen) { refreshLives(); return; }
+    if (query.trim().length >= 2) runSearch(query.trim());
+    else renderWorkspaces(true);
     refreshLives();
   } catch (e) {
     if (token) toast(e.message);
@@ -1353,6 +1379,26 @@ async function runSearch(q) {
   if (seq !== searchSeq || livePanelOpen) return;
   renderSearchResults(data.results || [], q);
 }
+function highlightInto(node, text, q) {
+  const raw = String(text == null ? "" : text);
+  const needle = String(q || "").trim();
+  if (!raw || !needle) { node.textContent = raw; return; }
+  const terms = [...new Set([needle, ...needle.split(/\s+/)])]
+    .filter((t) => t && t.length >= 1)
+    .sort((a, b) => b.length - a.length)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!terms.length) { node.textContent = raw; return; }
+  const re = new RegExp("(" + terms.join("|") + ")", "gi");
+  let last = 0;
+  for (const m of raw.matchAll(re)) {
+    if (m.index > last) node.appendChild(document.createTextNode(raw.slice(last, m.index)));
+    const mark = el("mark", "", m[0]);
+    node.appendChild(mark);
+    last = m.index + m[0].length;
+  }
+  if (last < raw.length) node.appendChild(document.createTextNode(raw.slice(last)));
+}
+
 function renderSearchResults(results, q) {
   const box = $("workspaces");
   box.innerHTML = "";
@@ -1363,8 +1409,12 @@ function renderSearchResults(results, q) {
   for (const r of results) {
     const hit = el("div", "search-hit");
     hit.appendChild(el("div", "w", shortPath(r.cwd)));
-    hit.appendChild(el("div", "t", r.title || r.name || "未命名对话"));
-    hit.appendChild(el("div", "s", r.snippet || ""));
+    const titleNode = el("div", "t");
+    highlightInto(titleNode, r.title || r.name || "未命名对话", q);
+    hit.appendChild(titleNode);
+    const snippetNode = el("div", "s");
+    highlightInto(snippetNode, r.snippet || "", q);
+    hit.appendChild(snippetNode);
     hit.appendChild(el("div", "m", [r.model, fmtTime(r.updated), (r.messages || 0) + " 条"].filter(Boolean).join(" · ")));
     hit.onclick = () => openLive(r.cwd, r.path, r.title || r.name || "对话", shortPath(r.cwd));
     box.appendChild(hit);
@@ -1470,6 +1520,8 @@ function attachLive(id, title, workdir, sessionPath, startSeq) {
   chat = { id, seq: startSeq || 0, title, workdir, sessionPath, alive: true, models: null, levels: null, model: null, thinking: null };
   if (store.unread.has(id)) { const u = store.unread; u.delete(id); store.unread = u; }
   attachments = []; renderAttachments();
+  inputEl.value = loadDraft(id);
+  autoGrow();
   resetChatDom(title, shortPath(workdir || ""));
   startStream();
   sendCommand({ type: "get_messages", id: "hist" }).catch(() => {});
@@ -2200,7 +2252,20 @@ function openModelSheet() {
     }
   });
 }
+function draftKey(id) { return "pw_draft_" + id; }
+function saveDraft(id, text) {
+  if (!id) return;
+  try {
+    if (text) localStorage.setItem(draftKey(id), text);
+    else localStorage.removeItem(draftKey(id));
+  } catch (_) {}
+}
+function loadDraft(id) {
+  if (!id) return "";
+  try { return localStorage.getItem(draftKey(id)) || ""; } catch (_) { return ""; }
+}
 function leaveChat() {
+  if (chat) saveDraft(chat.id, inputEl.value);
   stopStreaming();
   stopPolling();
   chat = null;
@@ -2366,7 +2431,10 @@ function autoGrow() {
   inputEl.style.height = "auto";
   inputEl.style.height = Math.min(120, inputEl.scrollHeight) + "px";
 }
-inputEl.addEventListener("input", autoGrow);
+inputEl.addEventListener("input", () => {
+  autoGrow();
+  if (chat) saveDraft(chat.id, inputEl.value);
+});
 inputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); }
 });
@@ -2392,7 +2460,17 @@ async function sendPrompt() {
   if (outgoing.length) command.images = outgoing.map((a) => ({ type: "image", data: a.data, mimeType: a.mimeType }));
   try {
     await sendCommand(command);
-  } catch (_) {}
+    if (chat) saveDraft(chat.id, inputEl.value);
+  } catch (e) {
+    if (chat) {
+      if (!inputEl.value.trim()) inputEl.value = text;
+      autoGrow();
+      saveDraft(chat.id, inputEl.value);
+    }
+    // Remove the optimistic bubble so the retry does not double it.
+    if (bubble.parentNode) bubble.remove();
+    toast("发送失败：" + (e.message || "连接中断") + "，内容已保留");
+  }
 }
 $("send").onclick = sendPrompt;
 $("abort").onclick = () => { sendCommand({ type: "abort", id: "a" + Date.now() }).catch(() => {}); };

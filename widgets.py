@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import tkinter as tk
+import tkinter.font as tkfont
 
 from theme import (
     ACCENT,
@@ -328,14 +329,31 @@ class Segmented(tk.Canvas):
         self._hover_index = -1
         self._shapes = []
         self._labels = []
+        # Size each segment from its measured label so CJK text never collides.
+        metrics = []
+        for value in self._values:
+            try:
+                metrics.append(tkfont.Font(font=font).measure(value))
+            except Exception:
+                metrics.append(len(value) * 9)
+        pad = 16
+        needed = sum(m + pad for m in metrics)
+        if needed > width:
+            width = int(needed)
+            self.configure(width=width)
+        slack = max(0.0, width - needed) / max(1, len(self._values))
+        self._edges = [0.0]
+        for metric in metrics:
+            self._edges.append(self._edges[-1] + metric + pad + slack)
+        self._edges[-1] = float(width)
         self._segment = width / max(1, len(self._values))
         self.create_polygon(
             round_points(0.5, 0.5, width - 0.5, height - 0.5, radius),
             smooth=True, splinesteps=3, fill=track, outline=BORDER,
         )
         for index, value in enumerate(self._values):
-            x1 = index * self._segment + 2
-            x2 = (index + 1) * self._segment - 2
+            x1 = self._edges[index] + 2
+            x2 = self._edges[index + 1] - 2
             shape = self.create_polygon(
                 round_points(x1, 3, x2, height - 3, 7),
                 smooth=True, splinesteps=3, fill=track, outline="",
@@ -373,7 +391,10 @@ class Segmented(tk.Canvas):
             )
 
     def _index_at(self, x: float) -> int:
-        return max(0, min(len(self._values) - 1, int(x // self._segment)))
+        for index in range(len(self._values)):
+            if x < self._edges[index + 1]:
+                return index
+        return max(0, len(self._values) - 1)
 
     def _on_click(self, event) -> None:
         index = self._index_at(event.x)

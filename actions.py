@@ -10,6 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import core
+import rank
 from rows import _cfg
 from theme import (
     ACCENT,
@@ -165,9 +166,10 @@ class ActionsMixin:
     # ------------------------------------------------------ content search
 
     def _clear_content_hits(self) -> None:
-        if self._content_query or self._content_hits:
+        if self._content_query or self._content_hits or self._content_scores:
             self._content_query = ""
             self._content_hits = {}
+            self._content_scores = {}
             self._content_token += 1
             self._content_version += 1
 
@@ -177,6 +179,7 @@ class ActionsMixin:
         self._content_query = query
         self._content_token += 1
         self._content_hits = {}
+        self._content_scores = {}
         self._content_version += 1
         if len(query) < 2:
             return
@@ -186,17 +189,20 @@ class ActionsMixin:
             source = [s for s in self.sessions if self._is_favorite(s)]
         else:
             source = ws.sessions if ws is not None else []
-        candidates = [s for s in source if query not in self._haystack(s)][:80]
-        if not candidates:
+        if not source:
             return
         token = self._content_token
+        extras = self.aliases
+        ranked_source = list(source)
 
         def worker() -> None:
             try:
-                hits = core.search_content(query, candidates)
+                rows = rank.search(query, ranked_source, limit=120, extras=extras)
             except Exception:
-                hits = {}
-            self.queue.put({"kind": "content", "token": token, "hits": hits})
+                rows = []
+            hits = {path: snippet for path, _score, snippet in rows}
+            scores = {path: score for path, score, _snippet in rows}
+            self.queue.put({"kind": "content", "token": token, "hits": hits, "scores": scores})
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -204,6 +210,7 @@ class ActionsMixin:
         if item.get("token") != self._content_token:
             return
         self._content_hits = item.get("hits") or {}
+        self._content_scores = item.get("scores") or {}
         self._content_version += 1
         if not self._content_hits:
             return

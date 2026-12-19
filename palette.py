@@ -6,6 +6,7 @@ import tkinter as tk
 from pathlib import Path
 
 import core
+import rank
 from theme import (
     ACCENT,
     ACCENT_DARK,
@@ -118,6 +119,21 @@ class QuickSwitch(tk.Frame):
         ]
 
     # -------------------------------------------------------------- filter
+
+    def _related(self, app, session) -> list:
+        """Up to three sessions sharing the most vocabulary with this one."""
+        try:
+            sessions = app.sessions
+            by_path = {item.path: item for item in sessions}
+            rows = rank.related(session, sessions, limit=3, extras=app.aliases)
+            return [by_path[path] for path, _score in rows if path in by_path]
+        except Exception:
+            return []
+
+    def _reopen(self, session) -> None:
+        app = self.app
+        self._close()
+        app._preview_overlay = PreviewOverlay(app, session)
 
     def _close(self, _event=None) -> str:
         self.destroy()
@@ -240,6 +256,24 @@ class PreviewOverlay(tk.Frame):
                 anchor="w", justify="left", wraplength=560, padx=12, pady=8,
             ).pack(fill="x")
 
+        others = self._related(app, session)
+        if others:
+            tk.Label(
+                inner, text="相关对话", font=app.k_group, fg=DIM, bg=PANEL, anchor="w",
+            ).pack(anchor="w", pady=(8, 3))
+            box = tk.Frame(inner, bg=SURFACE, bd=0, highlightthickness=0)
+            box.pack(fill="x")
+            for other in others:
+                row = tk.Label(
+                    box, text=f"{app._session_title(other)}  ·  {core.pretty_time(other.updated)}",
+                    font=app.k_body, fg=MUTED, bg=SURFACE, anchor="w",
+                    padx=12, pady=6, cursor="hand2",
+                )
+                row.pack(fill="x")
+                row.bind("<Enter>", lambda _e, w=row: w.configure(bg=CARD, fg=TEXT))
+                row.bind("<Leave>", lambda _e, w=row: w.configure(bg=SURFACE, fg=MUTED))
+                row.bind("<Button-1>", lambda _e, target=other: self._reopen(target))
+
         bar = tk.Frame(inner, bg=PANEL, bd=0, highlightthickness=0)
         bar.pack(fill="x", pady=(14, 0))
         Button(
@@ -258,6 +292,21 @@ class PreviewOverlay(tk.Frame):
             hover_text_color=TEXT,
         ).pack(side="right")
         self.focus_set()
+
+    def _related(self, app, session) -> list:
+        """Up to three sessions sharing the most vocabulary with this one."""
+        try:
+            sessions = app.sessions
+            by_path = {item.path: item for item in sessions}
+            rows = rank.related(session, sessions, limit=3, extras=app.aliases)
+            return [by_path[path] for path, _score in rows if path in by_path]
+        except Exception:
+            return []
+
+    def _reopen(self, session) -> None:
+        app = self.app
+        self._close()
+        app._preview_overlay = PreviewOverlay(app, session)
 
     def _close(self, _event=None) -> str:
         self.destroy()

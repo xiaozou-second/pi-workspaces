@@ -933,10 +933,16 @@ class RowsMixin:
             source = [s for s in source if s.updated >= cutoff]
         if query:
             hits = self._content_hits
-            self._view_list = [
+            scores = self._content_scores
+            matched = [
                 session for session in source
                 if query in self._haystack(session) or session.path in hits
             ]
+            if scores:
+                matched.sort(
+                    key=lambda session: (-scores.get(session.path, 0.0), -session.updated)
+                )
+            self._view_list = matched
         else:
             self._view_list = source
         return self._view_list

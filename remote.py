@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
+import rank  # noqa: E402
 
 REMOTE_CONFIG = core.STATE_DIR / "remote.json"
 UI_PATH = Path(__file__).resolve().parent / "remote_ui.html"
@@ -654,7 +655,7 @@ class RemoteServer:
         return core.git_diff(str(root), rel_posix)
 
     def search_sessions(self, q: str, limit: int = 30) -> list[dict]:
-        """Title/model matches plus a content scan over session files."""
+        """BM25-ranked search over titles, models and message bodies."""
         needle = q.strip().lower()
         if len(needle) < 2:
             return []
@@ -662,25 +663,14 @@ class RemoteServer:
         aliases = state.get("aliases") if isinstance(state.get("aliases"), dict) else {}
         favorites = set(state.get("favorites") or [])
         sessions = core.scan_sessions()
-        title_paths = set()
-        for session in sessions:
-            haystack = session.blob
-            alias = aliases.get(session.path)
-            if alias:
-                haystack += "\n" + alias.lower()
-            if needle in haystack:
-                title_paths.add(session.path)
-        rest = [s for s in sessions if s.path not in title_paths][:80]
-        content = core.search_content(q, rest, limit=limit)
+        if not sessions:
+            return []
+        ranked = rank.search(q, sessions, limit=limit, extras=aliases)
+        by_path = {session.path: session for session in sessions}
         results: list[dict] = []
-        for session in sessions:
-            if len(results) >= limit:
-                break
-            if session.path in content:
-                snippet = content[session.path]
-            elif session.path in title_paths:
-                snippet = ""
-            else:
+        for path, score, snippet in ranked:
+            session = by_path.get(path)
+            if session is None:
                 continue
             results.append({
                 "path": session.path,
@@ -692,9 +682,35 @@ class RemoteServer:
                 "updated": session.updated,
                 "messages": session.messages,
                 "favorite": session.path in favorites,
-                "snippet": snippet[:180],
+                "snippet": (snippet or "")[:180],
+                "score": round(score, 2),
             })
         return results
+
+    def related_sessions(self, path_str: str, limit: int = 5) -> list[dict]:
+        """Conversations sharing the most vocabulary with a given session."""
+        resolved = self._session_path(path_str)
+        state = core.load_state()
+        aliases = state.get("aliases") if isinstance(state.get("aliases"), dict) else {}
+        sessions = core.scan_sessions()
+        by_path = {session.path: session for session in sessions}
+        target = by_path.get(str(resolved))
+        if target is None:
+            raise ValueError("会话不存在")
+        rows = rank.related(target, sessions, limit=limit, extras=aliases)
+        return [
+            {
+                "path": by_path[path].path,
+                "cwd": by_path[path].cwd,
+                "title": aliases.get(path) or by_path[path].title,
+                "name": by_path[path].name,
+                "model": by_path[path].model,
+                "updated": by_path[path].updated,
+                "messages": by_path[path].messages,
+                "score": score,
+            }
+            for path, score in rows if path in by_path
+        ]
 
     def workspaces_payload(self) -> dict:
         sessions = core.scan_sessions()
@@ -702,6 +718,7 @@ class RemoteServer:
         workspaces, _ = core.discover_workspaces(state, sessions)
         favorites = [p for p in state.get("favorites", []) if isinstance(p, str)]
         aliases = state.get("aliases") if isinstance(state.get("aliases"), dict) else {}
+        rank.prewarm(sessions, aliases)
         git = core.git_info_many([ws.path for ws in workspaces]) if core.git_path() else {}
         return {
             "workspaces": [
@@ -1049,6 +1066,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/session/intro":
             session_path = (query.get("path") or [""])[0]
             self._json(200, self.remote.session_intro(session_path))
+            return
+        if path == "/api/session/related":
+            session_path = (query.get("path") or [""])[0]
+            self._json(200, {"related": self.remote.related_sessions(session_path)})
             return
         if path == "/api/session/markdown":
             session_path = (query.get("path") or [""])[0]

@@ -109,6 +109,7 @@ class PiWorkspaces(ActionsMixin, RowsMixin, tk.Tk):
         self.favorites: set[str] = set(self.ui_state.get("favorites") or [])
         self.aliases: dict[str, str] = dict(self.ui_state.get("aliases") or {})
         self._content_hits: dict[str, str] = {}
+        self._content_scores: dict[str, float] = {}
         self._content_query = ""
         self._content_token = 0
         self._content_version = 0
@@ -727,6 +728,7 @@ class PiWorkspaces(ActionsMixin, RowsMixin, tk.Tk):
             self._reveal_selected()
         if "stats" in item:
             self._set_stats(item.get("stats"))
+        rank.prewarm(self.sessions, self.aliases)
         if not silent:
             self._set_status(
                 f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话"
