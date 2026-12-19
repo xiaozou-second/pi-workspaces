@@ -45,6 +45,7 @@ class StatsPanel(tk.Frame):
         self.results: queue.Queue = queue.Queue()
         self._pending = 0
         self._after_id = None
+        self._last_data = None
         self._build()
         self.refresh()
 
@@ -170,6 +171,10 @@ class StatsPanel(tk.Frame):
         if isinstance(data, Exception):
             self.sub.configure(text=f"统计失败：{data}")
             return
+        # Skip repaints triggered by background rescans when nothing changed.
+        if data == self._last_data:
+            return
+        self._last_data = data
         self.card_values[0].configure(text=str(data["workspaces"]))
         self.card_values[1].configure(text=str(data["sessions"]))
         self.card_values[2].configure(text=f"{data['messages']:,}")
@@ -218,34 +223,48 @@ class StatsPanel(tk.Frame):
             )
 
     def _draw_bars(self, host: tk.Frame, rows, suffix: str) -> None:
-        for child in host.winfo_children():
-            child.destroy()
+        rows = list(rows)
+        names = [name for name, _count in rows]
+        # Reuse row widgets while the label set is stable so updates do not
+        # tear down and repack the list (which visibly jumps).
+        if getattr(host, "_bar_names", None) != names:
+            for child in host.winfo_children():
+                child.destroy()
+            host._bar_names = names
+            host._bar_widgets = []
+            if not rows:
+                tk.Label(
+                    host, text="暂无数据", font=self.app.k_tiny, fg=DIM, bg=PANEL,
+                ).pack(anchor="w")
+                return
+            for index, name in enumerate(names):
+                row = tk.Frame(host, bg=PANEL, bd=0, highlightthickness=0)
+                row.pack(fill="x", pady=(0, 5))
+                color = _BAR_COLORS[index % len(_BAR_COLORS)]
+                tk.Label(
+                    row, text=name, font=self.app.k_tiny, fg=MUTED, bg=PANEL,
+                    anchor="w",
+                ).pack(side="left")
+                count_label = tk.Label(
+                    row, text="", font=self.app.k_tiny,
+                    fg=CHIP_TEXT, bg=PANEL, anchor="e",
+                )
+                count_label.pack(side="right")
+                bar = tk.Canvas(
+                    row, height=6, width=120, bg=PANEL, bd=0, highlightthickness=0,
+                )
+                bar.pack(side="right", padx=(8, 0))
+                bar.create_rectangle(0, 1, 120, 5, fill=BORDER, outline="")
+                fill = bar.create_rectangle(
+                    0, 1, 3, 5, fill=color, outline="",
+                )
+                host._bar_widgets.append((count_label, bar, fill))
         if not rows:
-            tk.Label(
-                host, text="暂无数据", font=self.app.k_tiny, fg=DIM, bg=PANEL,
-            ).pack(anchor="w")
             return
         peak = max(count for _name, count in rows) or 1
-        for index, (name, count) in enumerate(rows):
-            row = tk.Frame(host, bg=PANEL, bd=0, highlightthickness=0)
-            row.pack(fill="x", pady=(0, 5))
-            color = _BAR_COLORS[index % len(_BAR_COLORS)]
-            tk.Label(
-                row, text=name, font=self.app.k_tiny, fg=MUTED, bg=PANEL,
-                anchor="w",
-            ).pack(side="left")
-            tk.Label(
-                row, text=f"{count} {suffix}", font=self.app.k_tiny,
-                fg=CHIP_TEXT, bg=PANEL, anchor="e",
-            ).pack(side="right")
-            bar = tk.Canvas(
-                row, height=6, width=120, bg=PANEL, bd=0, highlightthickness=0,
-            )
-            bar.pack(side="right", padx=(8, 0))
-            bar.create_rectangle(0, 1, 120, 5, fill=BORDER, outline="")
-            bar.create_rectangle(
-                0, 1, max(3, int(120 * count / peak)), 5, fill=color, outline="",
-            )
+        for (_name, count), (count_label, bar, fill) in zip(rows, host._bar_widgets):
+            count_label.configure(text=f"{count} {suffix}")
+            bar.coords(fill, 0, 1, max(3, int(120 * count / peak)), 5)
 
 
 def _size_label(size: int) -> str:

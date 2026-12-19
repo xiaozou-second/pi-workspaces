@@ -403,6 +403,21 @@ a.view_var.set("统计")
 a._on_view("统计")
 a.update()
 assert a._stats_panel is not None and a._stats_panel.winfo_manager() == "grid"
+# Identical stats data must not repaint; changed counts reuse the same rows.
+panel = a._stats_panel
+summary = core.stats_summary(core.scan_sessions(), a.workspaces)
+panel._render(dict(summary))
+a.update()
+before = (panel.card_values[2].cget("text"), list(panel.models.winfo_children()))
+panel._render(dict(summary))
+a.update()
+assert (panel.card_values[2].cget("text"), list(panel.models.winfo_children())) == before
+bumped = {**summary, "messages": summary["messages"] + 1,
+          "models": [[n, c + 1] for n, c in summary["models"]]}
+panel._render(bumped)
+a.update()
+assert list(panel.models.winfo_children()) == before[1]
+assert panel.card_values[2].cget("text") == f"{bumped['messages']:,}"
 a.view_var.set("对话")
 a._on_view("对话")
 a.update()
