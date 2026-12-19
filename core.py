@@ -20,7 +20,7 @@ from functools import cached_property
 from pathlib import Path
 
 APP_NAME = "Pi Workspaces"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.5.0"
 IS_WIN = sys.platform.startswith("win")
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
@@ -33,6 +33,7 @@ TAB_COLORS = ["#ff8fc7", "#7ee2b8", "#ffd479", "#7fd4ff", "#c9a7ff", "#ff9f7a"]
 _JSON_TEXT: dict[Path, str] = {}
 _PI_PATH: str | None = None
 _WT_PATH: str | None = None
+_PWSH_PATH: str | None = None
 _TERMINAL_PATH: str | None = None
 _KIND_CACHE: dict[str, str] = {}
 _SCAN_CACHE: dict | None = None
@@ -44,6 +45,9 @@ DEFAULT_STATE = {
     "openMode": "tab",
     "autoDiscover": True,
     "searchAll": False,
+    "searchScope": "ws",
+    "favorites": [],
+    "aliases": {},
     "geometry": None,
 }
 
@@ -85,6 +89,12 @@ def load_state() -> dict:
         state["workspaces"] = []
     if not isinstance(state.get("hidden"), list):
         state["hidden"] = []
+    if not isinstance(state.get("favorites"), list):
+        state["favorites"] = []
+    if not isinstance(state.get("aliases"), dict):
+        state["aliases"] = {}
+    if state.get("searchScope") not in ("ws", "all", "fav"):
+        state["searchScope"] = "all" if state.get("searchAll") else "ws"
     for ws in state["workspaces"]:
         if not isinstance(ws, dict) or not ws.get("path"):
             continue
@@ -651,12 +661,38 @@ def wt_path() -> str | None:
     global _WT_PATH
     if _WT_PATH:
         return _WT_PATH
+    # Unpackaged install skips the MSIX alias, which fails with WinError -1058406399
+    # when the Store package has no usable license.
+    hits = list((LOCAL / "Programs" / "WindowsTerminal").glob("*/wt.exe"))
+    if hits:
+        _WT_PATH = str(max(hits, key=lambda hit: hit.stat().st_mtime))
+        return _WT_PATH
     found = shutil.which("wt") or shutil.which("wt.exe")
     if not found:
         alias = LOCAL / "Microsoft" / "WindowsApps" / "wt.exe"
         found = str(alias) if alias.exists() else None
     _WT_PATH = found
     return found
+
+
+def pwsh_path() -> str:
+    """Resolve pwsh so stale-env callers (WT server, shortcuts) still find it."""
+    global _PWSH_PATH
+    if _PWSH_PATH:
+        return _PWSH_PATH
+    found = shutil.which("pwsh") or shutil.which("pwsh.exe")
+    if not found:
+        program_files = Path(os.environ.get("ProgramFiles") or r"C:\Program Files")
+        for path in (
+            LOCAL / "Programs" / "PowerShell" / "7" / "pwsh.exe",
+            program_files / "PowerShell" / "7" / "pwsh.exe",
+            program_files / "PowerShell" / "7-preview" / "pwsh.exe",
+        ):
+            if path.is_file():
+                found = str(path)
+                break
+    _PWSH_PATH = found or "pwsh.exe"
+    return _PWSH_PATH
 
 
 def workspace_color(name: str) -> str:
@@ -848,6 +884,35 @@ def terminal_path() -> str | None:
     return None
 
 
+def _terminal_argv(term: str, workdir: str, title: str, command: list[str],
+                   mode: str = "tab") -> list[str]:
+    """Wrap a command in the right flags for each supported terminal emulator."""
+    exe = terminal_kind(term)
+    if exe.startswith("xfce4-terminal"):
+        tab = mode == "tab" and _xfce_terminal_running()
+        return [term, "--tab" if tab else "--window",
+                f"--working-directory={workdir}", f"--title={title}", "-x", *command]
+    if exe == "gnome-terminal":
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", "--title", title, "--", *command]
+    if exe == "konsole":
+        return [term, "--new-tab" if mode == "tab" else "--new-window",
+                "--workdir", workdir, "-p", f"tabtitle={title}", "-e", *command]
+    if exe == "tilix":
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", "--title", title, "-e", *command]
+    if exe == "mate-terminal":
+        return [term, "--tab" if mode == "tab" else "--window",
+                f"--working-directory={workdir}", f"--title={title}", "-x", *command]
+    if exe == "kitty":
+        return [term, "--directory", workdir, "-T", title, *command]
+    if exe == "alacritty":
+        return [term, "--working-directory", workdir, "--title", title, "-e", *command]
+    if exe == "wezterm":
+        return [term, "start", "--cwd", workdir, "--", *command]
+    return [term, "-e", *command]
+
+
 def build_terminal_args(
     workdir: str,
     session_path: str | None,
@@ -863,31 +928,38 @@ def build_terminal_args(
         pi_args += ["--name", name]
     if session_path:
         pi_args += ["--session", session_path]
-    exe = terminal_kind(term)
     title = f"Pi · {Path(workdir).name or workdir}"
-    if exe.startswith("xfce4-terminal"):
-        tab = mode == "tab" and _xfce_terminal_running()
-        return [term, "--tab" if tab else "--window",
-                f"--working-directory={workdir}", f"--title={title}", "-x", *pi_args]
-    if exe == "gnome-terminal":
-        return [term, "--tab" if mode == "tab" else "--window",
-                f"--working-directory={workdir}", "--title", title, "--", *pi_args]
-    if exe == "konsole":
-        return [term, "--new-tab" if mode == "tab" else "--new-window",
-                "--workdir", workdir, "-p", f"tabtitle={title}", "-e", *pi_args]
-    if exe == "tilix":
-        return [term, "--tab" if mode == "tab" else "--window",
-                f"--working-directory={workdir}", "--title", title, "-e", *pi_args]
-    if exe == "mate-terminal":
-        return [term, "--tab" if mode == "tab" else "--window",
-                f"--working-directory={workdir}", f"--title={title}", "-x", *pi_args]
-    if exe == "kitty":
-        return [term, "--directory", workdir, "-T", title, *pi_args]
-    if exe == "alacritty":
-        return [term, "--working-directory", workdir, "--title", title, "-e", *pi_args]
-    if exe == "wezterm":
-        return [term, "start", "--cwd", workdir, "--", *pi_args]
-    return [term, "-e", *pi_args]
+    return _terminal_argv(term, workdir, title, pi_args, mode)
+
+
+def open_shell(workdir: str) -> None:
+    """Open a plain shell (no pi) in the workspace directory."""
+    path = Path(workdir)
+    if not path.exists():
+        raise FileNotFoundError(f"目录不存在：{workdir}")
+    title = f"终端 · {path.name or workdir}"
+    if IS_WIN:
+        wt = wt_path()
+        shell = pwsh_path()
+        if wt:
+            args = [wt, "-w", "-1", "nt", "-d", str(path),
+                    "--title", title, shell, "-NoLogo"]
+        else:
+            args = [os.environ.get("COMSPEC", "cmd.exe"), "/c", "start", "",
+                    shell, "-NoLogo"]
+        subprocess.Popen(
+            args, cwd=str(path), close_fds=True, creationflags=CREATE_NO_WINDOW,
+        )
+        return
+    term = terminal_path()
+    if not term:
+        raise RuntimeError("找不到终端模拟器")
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    args = _terminal_argv(term, str(path), title, [shell], "window")
+    subprocess.Popen(
+        args, cwd=str(path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, start_new_session=True,
+    )
 
 
 def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab", name: str | None = None) -> list[str]:
@@ -904,7 +976,7 @@ def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab", nam
         workdir,
         "--tabColor",
         workspace_color(Path(workdir).name or workdir),
-        "pwsh.exe",
+        pwsh_path(),
         "-NoLogo",
         "-NoExit",
         "-Command",
@@ -1028,10 +1100,13 @@ def create_workspace_shortcut(workspace: Workspace, icon: str | None) -> Path:
     wt = wt_path()
     if not wt:
         raise RuntimeError("找不到 Windows Terminal")
+    pwsh = pwsh_path()
+    if " " in pwsh:
+        pwsh = f'"{pwsh}"'
     args = (
         f'-w -1 nt -d "{workspace.path}" '
         f'--tabColor "{workspace_color(workspace.name)}" '
-        "pwsh.exe -NoLogo -NoExit -Command pi"
+        f"{pwsh} -NoLogo -NoExit -Command pi"
     )
     return create_shortcut(wt, args, workspace.path, f"Pi - {workspace.name}", icon)
 
@@ -1123,6 +1198,14 @@ def open_path(path: str | Path) -> None:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         close_fds=True, start_new_session=True,
     )
+
+
+def open_url(url: str) -> None:
+    """Open an http(s) URL in the default browser."""
+    import webbrowser
+
+    if not webbrowser.open(url, new=2):
+        raise RuntimeError(f"无法打开链接：{url}")
 
 
 def reveal_file(file: str | Path) -> None:
@@ -1396,7 +1479,640 @@ def pi_process_stats() -> tuple[int, float] | None:
     return _pi_process_stats_ps()
 
 
+# ------------------------------------------------------------------ git
+
+_GIT_PATH: str | None = None
+
+
+def git_path() -> str | None:
+    global _GIT_PATH
+    if _GIT_PATH is None:
+        _GIT_PATH = shutil.which("git") or shutil.which("git.exe") or ""
+    return _GIT_PATH or None
+
+
+def _git_run(cwd: str, args: list[str], timeout: float = 8.0) -> tuple[int, str]:
+    git = git_path()
+    if not git:
+        return 127, "未找到 git"
+    try:
+        proc = subprocess.run(
+            [git, "-C", cwd, *args],
+            capture_output=True, timeout=timeout, text=True,
+            encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW,
+        )
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    except subprocess.TimeoutExpired:
+        return 124, "git 超时"
+    except OSError as exc:
+        return 126, str(exc)
+
+
+@dataclass
+class GitInfo:
+    is_repo: bool = False
+    branch: str = ""
+    dirty: int = 0
+    ahead: int = 0
+    behind: int = 0
+    detached: bool = False
+
+    @property
+    def label(self) -> str:
+        if not self.is_repo:
+            return ""
+        name = self.branch or ("detached" if self.detached else "git")
+        extra = f" ±{self.dirty}" if self.dirty else ""
+        return f"{name}{extra}"
+
+
+def git_info(path: str) -> GitInfo:
+    """Branch, dirty count and tracking drift from one `git status -b` call."""
+    code, out = _git_run(path, ["status", "--porcelain=v1", "-b", "--untracked-files=normal"], 4.0)
+    if code != 0 or not out:
+        return GitInfo()
+    info = GitInfo(is_repo=True)
+    lines = out.splitlines()
+    if lines and lines[0].startswith("## "):
+        branch, ahead, behind, detached = parse_git_branch_line(lines[0][3:].strip())
+        info.branch, info.ahead, info.behind, info.detached = branch, ahead, behind, detached
+        lines = lines[1:]
+    info.dirty = sum(1 for line in lines if line.strip())
+    return info
+
+
+def git_info_many(paths) -> dict[str, GitInfo]:
+    result: dict[str, GitInfo] = {}
+    for path in paths:
+        if path:
+            result[norm_key(path)] = git_info(path)
+    return result
+
+
+def parse_git_branch_line(head: str) -> tuple[str, int, int, bool]:
+    """Split `main...origin/main [ahead 1, behind 2]` into parts."""
+    detached = head.startswith("HEAD")
+    name = "" if detached else head.split("...")[0].strip()
+    if name.startswith("No commits yet on "):
+        name = name[len("No commits yet on "):]
+    ahead = behind = 0
+    match = re.search(r"ahead (\d+)", head)
+    if match:
+        ahead = int(match.group(1))
+    match = re.search(r"behind (\d+)", head)
+    if match:
+        behind = int(match.group(1))
+    return name, ahead, behind, detached
+
+
+def git_changes(path: str) -> list[tuple[str, str]]:
+    code, out = _git_run(path, ["status", "--porcelain=v1", "--untracked-files=normal"], 6.0)
+    if code != 0:
+        return []
+    rows: list[tuple[str, str]] = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        status = line[:2].strip() or "?"
+        name = line[3:].strip()
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        rows.append((status, name))
+    return rows
+
+
+def git_diff(path: str, rel: str, limit: int = 200_000) -> dict:
+    """Unified diff for one file (staged or unstaged); untracked files show content."""
+    target = Path(path) / rel
+    flags = [git_path() or "git", "-C", path]
+    best = ""
+    for extra in ([], ["--cached"]):
+        code, out = _git_run(path, ["diff", "--no-color", *extra, "--", rel], 15.0)
+        if code == 0 and out.strip():
+            best = out
+            break
+    if not best:
+        if target.is_file():
+            try:
+                text = target.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            return {"diff": ("（新文件 / 无差异）\n" + text)[:limit], "untracked": True}
+        return {"diff": "", "untracked": False}
+    return {"diff": best[:limit], "untracked": False}
+
+
+def git_log(path: str, limit: int = 12) -> list[tuple[str, str, str, str]]:
+    """Recent commits as (short sha, date, subject, author)."""
+    code, out = _git_run(
+        path,
+        ["log", f"-n{int(limit)}", "--date=short", "--pretty=format:%h%x1f%ad%x1f%s%x1f%an"],
+        6.0,
+    )
+    if code != 0:
+        return []
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) == 4:
+            rows.append((parts[0], parts[1], parts[2], parts[3]))
+    return rows
+
+
+def git_remote_url(path: str) -> str:
+    code, out = _git_run(path, ["remote", "get-url", "origin"], 4.0)
+    return out.strip().splitlines()[0].strip() if code == 0 and out.strip() else ""
+
+
+def remote_web_url(remote: str) -> str:
+    """Turn a git remote (ssh or https) into a browsable https URL."""
+    remote = (remote or "").strip()
+    if not remote:
+        return ""
+    had_scheme = "://" in remote
+    if had_scheme:
+        rest = remote.split("://", 1)[1]
+        host_part, _, path = rest.split("@")[-1].partition("/")
+        host = host_part.split(":")[0]
+    else:
+        host_part, _, path = remote.partition(":")
+        host = host_part.split("@")[-1]
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    if not host or "." not in host or not path:
+        return ""
+    return f"https://{host}/{path}"
+
+
+def git_action(path: str, action: str) -> tuple[bool, str]:
+    commands = {
+        "fetch": ["fetch", "--all", "--prune"],
+        "pull": ["pull", "--ff-only"],
+        "push": ["push"],
+        "init": ["init"],
+    }
+    args = commands.get(action)
+    if args is None:
+        return False, f"未知操作：{action}"
+    code, out = _git_run(path, args, 60.0)
+    return code == 0, out.strip()
+
+
+def git_commit(path: str, message: str) -> tuple[bool, str]:
+    if not message.strip():
+        return False, "提交说明不能为空"
+    code, out = _git_run(path, ["add", "-A"], 20.0)
+    if code != 0:
+        return False, out.strip()
+    code, out = _git_run(path, ["commit", "-m", message.strip()], 60.0)
+    return code == 0, out.strip()
+
+
+def git_worktrees(path: str) -> list[tuple[str, str]]:
+    """(worktree path, branch) pairs from `git worktree list --porcelain`."""
+    code, out = _git_run(path, ["worktree", "list", "--porcelain"], 6.0)
+    if code != 0:
+        return []
+    result: list[tuple[str, str]] = []
+    current, branch = "", ""
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            if current:
+                result.append((current, branch))
+            current, branch = line[9:].strip(), ""
+        elif line.startswith("branch "):
+            branch = line[7:].strip().replace("refs/heads/", "")
+        elif not line.strip():
+            if current:
+                result.append((current, branch))
+            current, branch = "", ""
+    if current:
+        result.append((current, branch))
+    return result
+
+
+def git_worktree_add(path: str, branch: str, base: str = "HEAD") -> tuple[bool, str]:
+    """Create `<repo>@<branch>` next to the repo and check out a new branch."""
+    branch = branch.strip()
+    if not branch or any(ch in branch for ch in " \t~^:?*[\\/.."):
+        return False, "分支名不合法"
+    target = Path(path).parent / f"{Path(path).name}@{branch}"
+    if target.exists():
+        return False, f"目录已存在：{target}"
+    code, out = _git_run(path, ["worktree", "add", "-b", branch, str(target), base], 60.0)
+    if code != 0:
+        return False, out.strip()
+    return True, str(target)
+
+
+# ----------------------------------------------------------------- editor
+
+_EDITOR_PATH: str | None = None
+_EDITOR_NAMES = ("code", "code-insiders", "codium", "cursor", "windsurf", "zed", "subl")
+
+
+def editor_path() -> str | None:
+    """Find a GUI editor; prefer real .exe launchers on Windows over .cmd shims."""
+    global _EDITOR_PATH
+    if _EDITOR_PATH is not None:
+        return _EDITOR_PATH or None
+    found = ""
+    if IS_WIN:
+        local = LOCAL / "Programs"
+        program_files = Path(os.environ.get("ProgramFiles") or r"C:\Program Files")
+        for candidate in (
+            local / "Microsoft VS Code" / "Code.exe",
+            local / "cursor" / "Cursor.exe",
+            local / "Microsoft VS Code Insiders" / "Code - Insiders.exe",
+            local / "VSCodium" / "VSCodium.exe",
+            program_files / "Microsoft VS Code" / "Code.exe",
+        ):
+            if candidate.is_file():
+                found = str(candidate)
+                break
+    if not found:
+        for name in _EDITOR_NAMES:
+            found = (
+                shutil.which(name) or shutil.which(name + ".exe")
+                or shutil.which(name + ".cmd")
+            ) or ""
+            if found:
+                break
+    _EDITOR_PATH = found
+    return found or None
+
+
+def open_in_editor(path: str) -> None:
+    editor = editor_path()
+    if not editor:
+        raise RuntimeError("未找到 VS Code / Cursor 等编辑器")
+    if IS_WIN and editor.lower().endswith((".cmd", ".bat")):
+        # Batch shims need cmd.exe; CreateProcess cannot run them directly.
+        args = [os.environ.get("COMSPEC", "cmd.exe"), "/c", editor, path]
+    else:
+        args = [editor, path]
+    subprocess.Popen(
+        args, close_fds=True,
+        creationflags=CREATE_NO_WINDOW if IS_WIN else 0,
+    )
+
+
+# --------------------------------------------------------------- sessions io
+
+def sessions_signature(agent_dir: Path = AGENT_DIR) -> int:
+    """Cheap fingerprint of the sessions tree for change detection."""
+    sessions_dir = agent_dir / "sessions"
+    total = 0
+    try:
+        with os.scandir(sessions_dir) as subs:
+            for sub in subs:
+                try:
+                    if not sub.is_dir():
+                        continue
+                    total += sub.stat().st_mtime_ns
+                    with os.scandir(sub.path) as entries:
+                        for entry in entries:
+                            if entry.name.endswith(".jsonl"):
+                                total += entry.stat().st_mtime_ns
+                except OSError:
+                    continue
+    except OSError:
+        return 0
+    return total
+
+
+def _dialog_text(message: dict, tools: bool = False) -> str:
+    """Plain text of a message; `tools` adds one-line placeholders for tool calls."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "text":
+            parts.append(str(block.get("text") or ""))
+        elif kind == "image":
+            parts.append("[图片]")
+        elif kind in ("tool_use", "toolCall") and tools:
+            parts.append(f"> 工具调用：{block.get('name') or 'tool'}")
+    return "\n".join(parts).strip()
+
+
+def _dialog_message(item: dict) -> tuple[str, dict] | None:
+    """(role, message) for real user/assistant dialog lines."""
+    if not isinstance(item, dict) or item.get("type") != "message":
+        return None
+    message = item.get("message")
+    if not isinstance(message, dict):
+        return None
+    role = message.get("role")
+    if role not in ("user", "assistant"):
+        return None
+    if message.get("fromHook") or message.get("customType") or message.get("toolCallId"):
+        return None
+    if message.get("stopReason") == "toolUse":
+        return None
+    return role, message
+
+
+def session_messages(path: str):
+    """Yield (role, text) for a session, skipping tool and hook noise."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return
+    for line in raw.split(b"\n"):
+        if b'"type"' not in line or b'"message"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        dialog = _dialog_message(item)
+        if dialog is None:
+            continue
+        role, message = dialog
+        text = _dialog_text(message, tools=True)
+        if text:
+            yield role, text
+
+
+def session_preview(path: str, limit: int = 240) -> str:
+    """First user prompt, read from the head of the file for tooltips."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for count, line in enumerate(handle):
+                if count > 400:
+                    break
+                if '"role":"user"' not in line and '"role": "user"' not in line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                dialog = _dialog_message(item)
+                if dialog is None or dialog[0] != "user":
+                    continue
+                text = extract_user_text(dialog[1])
+                if text:
+                    flat = re.sub(r"\s+", " ", text).strip()
+                    return flat[:limit] + ("…" if len(flat) > limit else "")
+    except OSError:
+        return ""
+    return ""
+
+
+_INTRO_TAIL = 512 * 1024
+
+
+def session_intro(path: str, limit: int = 140) -> dict:
+    """First prompt plus a tail read of the last line and touched files.
+
+    Only the head and the last 512 KB are read so hover previews stay instant
+    even for very long sessions.
+    """
+    result = {"first": session_preview(path, limit), "last": "", "files": []}
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            if size > _INTRO_TAIL:
+                handle.seek(size - _INTRO_TAIL)
+            chunk = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return result
+    files: list[str] = []
+    seen: set[str] = set()
+    last = ""
+    for line in chunk.splitlines():
+        if '"type"' not in line or '"message"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        dialog = _dialog_message(item)
+        if dialog is None:
+            continue
+        role, message = dialog
+        text = _dialog_text(message)
+        if text:
+            flat = re.sub(r"\s+", " ", text).strip()
+            last = (f"我：{flat}" if role == "user" else flat)[:limit]
+        content = message.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") not in ("tool_use", "toolCall"):
+                    continue
+                payload = block.get("input") or block.get("arguments")
+                if not isinstance(payload, dict):
+                    continue
+                for key in ("path", "file_path", "filePath"):
+                    value = payload.get(key)
+                    if isinstance(value, str) and value and value not in seen:
+                        seen.add(value)
+                        files.append(value)
+    result["last"] = last
+    result["files"] = files[-4:]
+    return result
+
+
+def session_markdown(path: str, title: str = "") -> str:
+    """Render a session as a Markdown transcript."""
+    head = f"# {title or 'Pi 会话'}\n\n"
+    chunks: list[str] = []
+    for role, text in session_messages(path):
+        who = "我" if role == "user" else "助手"
+        chunks.append(f"## {who}\n\n{text}\n")
+    return head + "\n".join(chunks)
+
+
+def _snippet(text: str, needle: str, width: int = 34) -> str:
+    flat = re.sub(r"\s+", " ", text).strip()
+    index = flat.lower().find(needle)
+    if index < 0:
+        return flat[:width * 2]
+    start = max(0, index - width)
+    end = min(len(flat), index + len(needle) + width)
+    head = "…" if start > 0 else ""
+    tail = "…" if end < len(flat) else ""
+    return f"{head}{flat[start:end]}{tail}"
+
+
+def search_content(query: str, sessions, limit: int = 60,
+                   max_bytes: int = 64 * 1024 * 1024) -> dict[str, str]:
+    """Full-text scan of session files -> {path: snippet} for content hits.
+
+    Runs on a worker thread; stops after `limit` hits or `max_bytes` read.
+    """
+    needle = query.strip().lower()
+    if len(needle) < 2:
+        return {}
+    hits: dict[str, str] = {}
+    budget = max_bytes
+    for session in sessions:
+        if len(hits) >= limit or budget <= 0:
+            break
+        try:
+            size = os.path.getsize(session.path)
+        except OSError:
+            continue
+        if size > budget:
+            continue
+        budget -= size
+        try:
+            with open(session.path, "r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if needle not in line.lower():
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except Exception:
+                        item = None
+                    dialog = _dialog_message(item) if isinstance(item, dict) else None
+                    if dialog is not None:
+                        text = _dialog_text(dialog[1])
+                        if needle in text.lower():
+                            hits[session.path] = _snippet(text, needle)
+                            break
+                    elif '"message"' not in line and '"type"' not in line:
+                        # Plain text record (older or foreign format): raw match.
+                        hits[session.path] = _snippet(line, needle)
+                        break
+        except OSError:
+            continue
+    return hits
+
+
+# ------------------------------------------------------- running pi sessions
+
+_SESSION_ARG = re.compile(r"""--session(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))""")
+
+
+def _sessions_from_cmdline(cmdline: str) -> list[str]:
+    paths: list[str] = []
+    for match in _SESSION_ARG.finditer(cmdline or ""):
+        raw = match.group(1) or match.group(2) or match.group(3) or ""
+        if raw:
+            paths.append(norm_key(raw))
+    return paths
+
+
+def _active_sessions_ctypes() -> set[str] | None:
+    k32, _psapi, ntdll = _process_api()
+    snapshot = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        return None
+    found: set[str] = set()
+    entry = _PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+    try:
+        more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.szExeFile.lower() == "node.exe":
+                handle = k32.OpenProcess(
+                    _PROCESS_QUERY_LIMITED_INFORMATION, False, entry.th32ProcessID
+                )
+                if handle:
+                    try:
+                        cmdline = _command_line(k32, ntdll, handle)
+                        if "pi-coding-agent" in cmdline:
+                            found.update(_sessions_from_cmdline(cmdline))
+                    finally:
+                        k32.CloseHandle(handle)
+            more = k32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snapshot)
+    return found
+
+
+def _active_sessions_proc() -> set[str] | None:
+    root = Path("/proc")
+    if not root.is_dir():
+        return None
+    found: set[str] = set()
+    for entry in root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            exe = Path(os.readlink(entry / "exe")).name
+        except OSError:
+            continue
+        if exe not in ("node", "nodejs", "pi"):
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        parts = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+        if _cmdline_is_pi(parts):
+            found.update(_sessions_from_cmdline(" ".join(parts)))
+    return found
+
+
+def _active_sessions_ps() -> set[str] | None:
+    ps = shutil.which("ps")
+    if not ps:
+        return None
+    try:
+        proc = subprocess.run(
+            [ps, "-axo", "args="], capture_output=True, text=True, timeout=8,
+            encoding="utf-8", errors="replace",
+        )
+    except Exception:
+        return None
+    found: set[str] = set()
+    for line in proc.stdout.splitlines():
+        if "pi" not in line:
+            continue
+        found.update(_sessions_from_cmdline(line))
+    return found
+
+
+def pi_active_sessions() -> set[str]:
+    """Session keys currently held open by a running pi process."""
+    if IS_WIN:
+        try:
+            found = _active_sessions_ctypes()
+        except Exception:
+            found = None
+        if found is None:
+            import csv
+            import io
+
+            wmic = shutil.which("wmic")
+            found = set()
+            if wmic:
+                try:
+                    proc = subprocess.run(
+                        [wmic, "process", "where", "name='node.exe'",
+                         "get", "CommandLine", "/format:csv"],
+                        capture_output=True, text=True, timeout=8,
+                        creationflags=CREATE_NO_WINDOW, encoding="utf-8",
+                        errors="replace",
+                    )
+                    for row in csv.reader(io.StringIO(proc.stdout)):
+                        joined = " ".join(row)
+                        if "pi-coding-agent" in joined:
+                            found.update(_sessions_from_cmdline(joined))
+                except Exception:
+                    pass
+        return found
+    if sys.platform.startswith("linux"):
+        found = _active_sessions_proc()
+        if found is not None:
+            return found
+    return _active_sessions_ps() or set()
+
+
 def selftest() -> None:
+
     state = load_state()
     sessions = scan_sessions()
     workspaces, added = discover_workspaces(state, sessions)

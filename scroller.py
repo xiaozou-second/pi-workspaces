@@ -15,7 +15,7 @@ from theme import ACCENT, PANEL, round_points
 WHEEL_PIXELS = 48       # pixels per detent; touchpads send fractions of 120
 BAR_WIDTH = 6
 THUMB_MIN = 28
-THUMB_IDLE = "#4a3a5e"
+THUMB_IDLE = "#d9ccec"
 THUMB_HOVER = ACCENT
 
 

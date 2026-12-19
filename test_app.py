@@ -356,10 +356,70 @@ a._open_session = lambda session: hovered.append(session.path)
 card.frame.event_generate("<Button-1>", x=60, y=30)
 a.update()
 assert hovered == [card.session.path], hovered
+# Meta line is drawn as separate colored chips, at least one visible.
+assert card.sub_items and any(
+    card.frame.itemcget(item, "state") == "normal" for item in card.sub_items
+), "meta chips"
 assert a._group_labels, "day headers"
 assert any(label.winfo_manager() for label in a._group_labels.values())
 label = next(iter(a._group_labels.values()))
 assert label.cget("text").count(" · ") == 1
+# Git lives in the main panel as a second page, not in a separate window.
+a._open_git()
+a.update()
+assert a.view_var.get() == "Git" and a._git_panel is not None
+assert a._git_panel.winfo_manager() == "grid" and not a.main_content.winfo_manager()
+a._toggle_git()
+a.update()
+assert a.view_var.get() == "对话" and not a._git_panel.winfo_manager()
+assert a.main_content.winfo_manager() == "grid"
+# Favorites, local aliases and the 收藏 scope.
+fav_card = next(iter(a._session_cards.values()))
+fav_session = fav_card.session
+a._toggle_favorite(fav_session)
+a.update()
+assert a._is_favorite(fav_session)
+a.aliases[fav_session.path] = "本地别名"
+a._cards_source = None
+a._render_sessions()
+a.update()
+assert fav_card.title_text.startswith("★ 本地别名"), fav_card.title_text
+a._on_scope("收藏")
+a.update()
+assert a.scope_mode == "fav" and len(a._visible_cards) == 1
+a._on_scope("本工作区")
+a._toggle_favorite(fav_session)
+a.aliases.pop(fav_session.path, None)
+a._cards_source = None
+a._render_sessions()
+a.update()
+
+# The stats page is a third view in the same panel.
+a.view_var.set("统计")
+a._on_view("统计")
+a.update()
+assert a._stats_panel is not None and a._stats_panel.winfo_manager() == "grid"
+a.view_var.set("对话")
+a._on_view("对话")
+a.update()
+assert a.main_content.winfo_manager() == "grid"
+
+# Ctrl+P palette now carries commands, not only workspaces and chats.
+a._quick_switch()
+a.update()
+palette = a._palette
+assert palette is not None and any(e[0] == "cmd" for e in palette.entries)
+palette.search.insert(0, "使用统计")
+palette._filter()
+palette.listbox.selection_clear(0, "end")
+palette.listbox.selection_set(0)
+palette._activate()
+a.update()
+assert a.view_var.get() == "统计" and a._palette is None
+a.view_var.set("对话")
+a._on_view("对话")
+a.update()
+
 print("canvas cards ok")
 
 # Pixel ellipsis must fit the requested width and leave short text untouched.
@@ -490,5 +550,61 @@ proc = subprocess.run(
 )
 assert proc.returncode == 0, proc.stderr
 print(proc.stdout.strip())
+
+# Git helpers, remote URL normalization and transcript export.
+if core.git_path():
+    repo = Path(tmp) / "repo"
+    repo.mkdir(exist_ok=True)
+    subprocess.run([core.git_path(), "init", "-q"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("hi", encoding="utf-8")
+    ginfo = core.git_info(str(repo))
+    assert ginfo.is_repo and ginfo.dirty >= 1 and ginfo.label, ginfo
+    assert "a.txt" in [name for _status, name in core.git_changes(str(repo))]
+    assert not core.git_info(str(Path(tmp))).is_repo
+assert core.remote_web_url("git@github.com:a/b.git") == "https://github.com/a/b"
+assert core.remote_web_url("https://github.com/a/b.git") == "https://github.com/a/b"
+assert core.remote_web_url("ssh://git@github.com:22/a/b.git") == "https://github.com/a/b"
+assert core.remote_web_url("") == ""
+assert core.parse_git_branch_line("main...origin/main [ahead 1, behind 2]") == ("main", 1, 2, False)
+
+export_file = Path(tmp) / "export.jsonl"
+export_file.write_text(
+    "\n".join([
+        json.dumps({"type": "session", "id": "e", "cwd": str(tmp), "timestamp": "2026-12-07T00:00:00Z"}),
+        json.dumps({"type": "message", "message": {"role": "user", "content": "导出标题"}}),
+        json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "回答"}]}}),
+    ]) + "\n",
+    encoding="utf-8",
+)
+assert core.session_preview(str(export_file)) == "导出标题"
+markdown = core.session_markdown(str(export_file), "导出标题")
+assert markdown.startswith("# 导出标题") and "回答" in markdown
+
+# Content search finds words that are not in the title, and intro reports files.
+probe = Path(tmp) / "probe.jsonl"
+probe.write_text(
+    "\n".join([
+        json.dumps({"type": "session", "id": "p", "cwd": str(tmp), "timestamp": "2026-12-07T00:00:00Z"}),
+        json.dumps({"type": "message", "message": {"role": "user", "content": "普通标题"}}),
+        json.dumps({"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "查看 zebracorn 的日志"},
+            {"type": "toolCall", "name": "edit", "arguments": {"path": "/tmp/alpha.py"}},
+        ]}}),
+    ]) + "\n",
+    encoding="utf-8",
+)
+probe_session = core.Session(
+    path=str(probe), id="p", cwd=str(tmp), title="普通标题", name="", model="m",
+    created=0, updated=time.time(), messages=2, size=probe.stat().st_size,
+)
+assert core.search_content("zebra", [probe_session]) == {str(probe): core.search_content("zebra", [probe_session])[str(probe)]}
+if core.git_path():
+    assert core.git_diff(str(repo), "a.txt")["untracked"] is True
+hits = core.search_content("zebra", [probe_session])
+assert "zebracorn" in hits[str(probe)], hits
+assert core.search_content("z", [probe_session]) == {}
+intro = core.session_intro(str(probe))
+assert intro["first"] == "普通标题" and "alpha.py" in intro["files"][0], intro
+print("git + export ok")
 
 print("test ok")

@@ -5,11 +5,13 @@ from __future__ import annotations
 import time
 import tkinter as tk
 from datetime import date
+from pathlib import Path
 
 import core
 from theme import (
     ACCENT,
     ACCENT_DARK,
+    AVATAR_INK,
     BADGE,
     BORDER,
     CARD,
@@ -18,18 +20,30 @@ from theme import (
     CHIP,
     CHIP_TEXT,
     DIM,
+    LINE,
     MAX_SESSION_CARDS,
     MUTED,
     PANEL,
     PILL_BORDER,
     ROSE,
+    SELECT_BORDER,
     SELECTED,
+    SEP,
     SPINE,
+    AMBER,
+    TEAL,
     TEXT,
+    TEXT_SOFT,
+    VIOLET,
+    mix,
     elide,
     elide_middle,
+    measure,
     round_points,
 )
+
+
+from widgets import Tooltip
 
 
 def _cfg(widget, **options) -> None:
@@ -42,7 +56,7 @@ def _cfg(widget, **options) -> None:
 _CARD_PAD = 10
 _CARD_GAP = 1
 _PILL_INSET = 14
-_RADIUS = 12
+_RADIUS = 16
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 
@@ -110,11 +124,11 @@ class _SessionCard:
     """
 
     __slots__ = (
-        "app", "frame", "session", "title_text", "meta_text", "badge_color",
-        "badge_text", "last_open", "packed", "painted", "hovered", "active",
-        "box", "width", "text_w", "drawn",
-        "card_item", "badge_box", "badge_item", "title_item", "sub_item",
-        "pill", "pill_item",
+        "app", "frame", "session", "title_text", "meta_text", "meta_parts",
+        "badge_color", "badge_text", "last_open", "packed", "painted",
+        "hovered", "active", "box", "width", "text_w", "text_x", "drawn",
+        "card_item", "badge_box", "badge_item", "title_item", "sub_items",
+        "sub_dot", "pill", "pill_item", "tooltip",
     )
 
     def __init__(self, parent, app) -> None:
@@ -122,6 +136,7 @@ class _SessionCard:
         self.session = None
         self.title_text = ""
         self.meta_text = ""
+        self.meta_parts = []
         self.badge_color = ACCENT
         self.badge_text = "π"
         self.last_open = 0.0
@@ -132,6 +147,7 @@ class _SessionCard:
         self.drawn = None
         self.width = 0
         self.text_w = 0
+        self.text_x = 0
         self.box = _card_box(app)
 
         canvas = tk.Canvas(
@@ -150,14 +166,18 @@ class _SessionCard:
         self.title_item = canvas.create_text(
             0, 0, text="", font=app.k_title, fill=TEXT, anchor="w"
         )
-        self.sub_item = canvas.create_text(
-            0, 0, text="", font=app.k_sub, fill=DIM, anchor="w"
+        # Meta is drawn as colored chips (clock / count / model) on one line;
+        # items are created on demand and hidden when unused.
+        self.sub_dot = canvas.create_oval(
+            0, 0, 0, 0, fill=VIOLET, outline="", state="hidden"
         )
+        self.sub_items: list[int] = []
         self.pill = _round(canvas, 0, 0, 0, 0, 19, fill=CARD, outline=PILL_BORDER)
         self.pill_item = canvas.create_text(
             0, 0, text="打开", font=app.k_open, fill=MUTED
         )
 
+        self.tooltip = Tooltip(canvas, self._preview)
         canvas.bind("<Button-1>", lambda _e: self._open())
         # Pop on release: X11 Tk also sends the release to the menu, which
         # would immediately activate the first item under the pointer.
@@ -174,17 +194,22 @@ class _SessionCard:
         if session is None:
             title_text = ""
             meta_text = ""
+            parts = []
             color = ACCENT
             badge_text = "π"
         else:
-            title_text = session.title
-            meta_text = self._meta_for(session)
+            title_text = self.app._session_title(session)
+            if self.app._is_favorite(session):
+                title_text = f"★ {title_text}"
+            parts = self._meta_parts_for(session)
+            meta_text = " · ".join(text for text, _color, _dot in parts)
             color = self._badge_for(session)
             badge_text = self._badge_text_for(session)
         changed = False
         if color != self.badge_color:
             self.badge_color = color
-            self.frame.itemconfigure(self.badge_item, fill=color)
+            self.frame.itemconfigure(self.badge_box, fill=mix(color, CARD, 0.14))
+            self.frame.itemconfigure(self.badge_item, fill=AVATAR_INK)
         if badge_text != self.badge_text:
             self.badge_text = badge_text
             self.frame.itemconfigure(self.badge_item, text=badge_text)
@@ -193,22 +218,56 @@ class _SessionCard:
             changed = True
         if meta_text != self.meta_text:
             self.meta_text = meta_text
+            self.meta_parts = parts
             changed = True
         if changed:
             self._draw()
 
-    def _meta_for(self, session: core.Session) -> str:
-        where = ""
+    def _meta_parts_for(self, session: core.Session) -> list[tuple[str, str, bool]]:
+        """(text, color, dotted) chips for the meta line, web-style."""
+        parts: list[tuple[str, str, bool]] = []
         ws = self.app.by_key.get(session.key)
         if ws is not None:
             if ws.key != self.app.selected_key:
-                where = f"{ws.name} · "
+                parts.append((ws.name, MUTED, False))
         elif self.app.search_all:
-            where = f"{core.base_name(session.cwd)} · "
-        clock = _clock(session.updated, _group_for(session.updated))
-        return (
-            f"{where}{clock} · {session.messages} 条 · {session.model or '—'}"
-        )
+            parts.append((core.base_name(session.cwd), MUTED, False))
+        if core.norm_key(session.path) in getattr(self.app, "_active_sessions", ()):
+            parts.append(("运行中", TEAL, False))
+        parts.append((_clock(session.updated, _group_for(session.updated)), DIM, False))
+        parts.append((f"{session.messages} 条", MUTED, False))
+        snippet = getattr(self.app, "_content_hits", {}).get(session.path)
+        if snippet:
+            parts.append((snippet, ACCENT, False))
+        else:
+            parts.append((session.model or "—", VIOLET, True))
+        return parts
+
+    def _preview(self) -> str:
+        session = self.session
+        if session is None:
+            return ""
+        cache = getattr(self.app, "_previews", None)
+        if cache is None:
+            cache = {}
+            self.app._previews = cache
+        text = cache.get(session.path)
+        if text is None:
+            intro = core.session_intro(session.path)
+            lines = []
+            if intro.get("first"):
+                lines.append(f"首条提问：{intro['first']}")
+            if intro.get("last"):
+                lines.append(f"最近：{intro['last']}")
+            files = intro.get("files") or []
+            if files:
+                names = "、".join(Path(item).name for item in files)
+                lines.append(f"改动文件：{names}")
+            text = "\n".join(lines)
+            if len(cache) > 300:
+                cache.clear()
+            cache[session.path] = text
+        return text
 
     def _badge_for(self, session: core.Session) -> str:
         ws = self.app.by_key.get(session.key)
@@ -246,8 +305,8 @@ class _SessionCard:
         canvas.coords(self.badge_item, badge_x + badge_w / 2, center_y)
 
         text_x = badge_x + badge_w + 11
+        self.text_x = text_x
         canvas.coords(self.title_item, text_x, box["title_y"])
-        canvas.coords(self.sub_item, text_x, box["sub_y"])
 
         pill_w = box["pill_w"]
         pill_h = box["pill_h"]
@@ -273,9 +332,69 @@ class _SessionCard:
         self.frame.itemconfigure(
             self.title_item, text=elide(self.app.k_title, self.title_text, self.text_w)
         )
-        self.frame.itemconfigure(
-            self.sub_item, text=elide(self.app.k_sub, self.meta_text, self.text_w)
+        self._draw_meta()
+
+    def _draw_meta(self) -> None:
+        """Lay the meta chips left to right, dropping/eliding the tail to fit."""
+        canvas = self.frame
+        font = self.app.k_sub
+        avail = self.text_w
+        sep = " · "
+        sep_w = measure(font, sep)
+        dot_w = 10
+        parts = [
+            [text, color, dot]
+            for text, color, dot in (self.meta_parts or [("", DIM, False)])
+        ]
+
+        def total() -> float:
+            width = sum(measure(font, item[0]) + (dot_w if item[2] else 0) for item in parts)
+            return width + sep_w * (len(parts) - 1)
+
+        while len(parts) > 1 and total() > avail:
+            item = parts[-1]
+            extra = dot_w if item[2] else 0
+            room = avail - (total() - measure(font, item[0]) - extra)
+            if room >= 28:
+                item[0] = elide(font, item[0], int(room) - extra)
+                break
+            parts.pop()
+        if total() > avail:
+            parts[0][0] = elide(font, parts[0][0], max(8, int(avail) - (dot_w if parts[0][2] else 0)))
+
+        x = self.text_x
+        y = self.box["sub_y"]
+        slot = 0
+        for index, (text, color, dotted) in enumerate(parts):
+            if dotted:
+                canvas.coords(self.sub_dot, x, y - 2.5, x + 5, y + 2.5)
+                canvas.itemconfigure(self.sub_dot, state="normal")
+                x += dot_w
+            item_id = self._meta_item(slot)
+            canvas.coords(item_id, x, y)
+            canvas.itemconfigure(item_id, text=text, fill=color, state="normal")
+            slot += 1
+            x += measure(font, text)
+            if index < len(parts) - 1:
+                item_id = self._meta_item(slot)
+                canvas.coords(item_id, x, y)
+                canvas.itemconfigure(item_id, text=sep, fill=SEP, state="normal")
+                slot += 1
+                x += sep_w
+        if not any(item[2] for item in parts):
+            canvas.itemconfigure(self.sub_dot, state="hidden")
+        for leftover in self.sub_items[slot:]:
+            canvas.itemconfigure(leftover, state="hidden")
+
+    def _meta_item(self, index: int) -> int:
+        if index < len(self.sub_items):
+            return self.sub_items[index]
+        item_id = self.frame.create_text(
+            self.text_x, self.box["sub_y"], text="", font=self.app.k_sub,
+            fill=DIM, anchor="w",
         )
+        self.sub_items.append(item_id)
+        return item_id
 
     # ------------------------------------------------------------------- view
 
@@ -310,11 +429,11 @@ class _SessionCard:
         active = self.active and not hover
         canvas.itemconfigure(
             self.card_item, fill=CARD_HOVER if hover else CARD,
-            outline=ACCENT if (hover or active) else BORDER,
+            outline=ACCENT if active else (PILL_BORDER if hover else BORDER),
         )
         canvas.itemconfigure(
-            self.pill, fill=ACCENT if hover else CARD,
-            outline=ACCENT if (hover or active) else PILL_BORDER,
+            self.pill, fill=ACCENT if hover else CHIP,
+            outline="" if hover else (ACCENT if active else PILL_BORDER),
         )
         if hover:
             ink = ACCENT_DARK
@@ -426,13 +545,16 @@ class RowsMixin:
         avatar_text = frame.create_text(
             box["avatar_x"] + box["avatar_w"] / 2,
             box["avatar_y"] + box["avatar_h"] / 2,
-            text="", font=self.k_avatar, fill=ACCENT_DARK,
+            text="", font=self.k_avatar, fill=AVATAR_INK,
         )
         chip = _round(frame, 0, 0, 0, 0, 8, fill=CHIP, outline="")
         chip_text = frame.create_text(0, 0, text="", font=self.k_count, fill=CHIP_TEXT)
+        branch = frame.create_text(
+            0, box["path_y"], text="", font=self.k_path, fill=DIM, anchor="e",
+        )
         name = frame.create_text(
             box["name_x"], box["name_y"], text="", font=self.k_name,
-            fill="#e7dff8", anchor="w",
+            fill=TEXT_SOFT, anchor="w",
         )
         path = frame.create_text(
             box["name_x"], box["path_y"], text="", font=self.k_path,
@@ -447,6 +569,10 @@ class RowsMixin:
             "avatar_text": avatar_text,
             "chip": chip,
             "chip_text": chip_text,
+            "branch": branch,
+            "branch_text": "",
+            "branch_color": None,
+            "branch_src": None,
             "name": name,
             "path": path,
             "ws": ws,
@@ -481,6 +607,9 @@ class RowsMixin:
         name_text = ("★ " if ws.pinned else "") + ws.name
         path_text = ("⚠ " if not ws.exists else "") + ws.path
         count_text = f"{len(ws.sessions)} 会话"
+        git = getattr(self, "git_info", {}).get(ws.key)
+        branch_text = f"⎇ {git.label}" if git is not None and git.is_repo else ""
+        branch_color = AMBER if (git is not None and git.dirty) else TEAL
 
         initial = core.workspace_initial(ws.name)
         if initial != entry["initial"]:
@@ -498,6 +627,12 @@ class RowsMixin:
         if count_text != entry["count_text"]:
             entry["count_text"] = count_text
             entry["frame"].itemconfigure(entry["chip_text"], text=count_text)
+        if branch_text != entry["branch_text"]:
+            entry["branch_text"] = branch_text
+            entry["drawn"] = None
+        if branch_text and branch_color != entry["branch_color"]:
+            entry["branch_color"] = branch_color
+            entry["frame"].itemconfigure(entry["branch"], fill=branch_color)
         self._draw_ws(entry)
 
     def _layout_ws(self, entry: dict) -> None:
@@ -505,12 +640,21 @@ class RowsMixin:
         width = entry["frame"].winfo_width()
         if width < 80:
             return
-        if width == entry["width"] and entry["count_text"] == entry["chip_src"]:
+        if (
+            width == entry["width"]
+            and entry["count_text"] == entry["chip_src"]
+            and entry["branch_text"] == entry["branch_src"]
+        ):
             return
         chip_w = self.k_count.measure(entry["count_text"]) + 14
+        branch_text = entry["branch_text"]
+        if branch_text:
+            branch_text = elide(self.k_path, branch_text, 92)
+        branch_w = (self.k_path.measure(branch_text) + 10) if branch_text else 0
         entry["width"] = width
         entry["chip_w"] = chip_w
         entry["chip_src"] = entry["count_text"]
+        entry["branch_src"] = entry["branch_text"]
         frame = entry["frame"]
         box = self._ws_box()
         _reshape(
@@ -523,7 +667,12 @@ class RowsMixin:
         _reshape(frame, entry["chip"], x1, y - half, x2, y + half, 8)
         frame.coords(entry["chip_text"], (x1 + x2) / 2, y)
         entry["name_w"] = max(20, int(x1 - 8 - box["name_x"]))
-        entry["path_w"] = max(20, int(x2 - box["name_x"]))
+        if branch_text:
+            frame.itemconfigure(entry["branch"], text=branch_text, state="normal")
+            frame.coords(entry["branch"], x2, box["path_y"])
+        else:
+            frame.itemconfigure(entry["branch"], state="hidden")
+        entry["path_w"] = max(20, int(x2 - branch_w - box["name_x"]))
         entry["drawn"] = None
 
     def _draw_ws(self, entry: dict) -> None:
@@ -562,20 +711,29 @@ class RowsMixin:
         entry["painted"] = state
 
         fill = SELECTED if selected else (CARD_HOVER if hover else CARD)
-        border = ACCENT if selected else (PILL_BORDER if hover else BORDER)
+        border = SELECT_BORDER if selected else (PILL_BORDER if hover else BORDER)
         frame = entry["frame"]
         frame.itemconfigure(entry["card"], fill=fill, outline=border)
         frame.itemconfigure(entry["spine"], fill=ACCENT if selected else SPINE)
-        frame.itemconfigure(entry["name"], fill=TEXT if (selected or hover) else "#e7dff8")
+        frame.itemconfigure(entry["name"], fill=TEXT if (selected or hover) else TEXT_SOFT)
         frame.itemconfigure(entry["path"], fill=ROSE if missing else DIM)
-        frame.itemconfigure(entry["chip"], fill=ACCENT if selected else CHIP)
+        frame.itemconfigure(entry["chip"], fill=mix(ACCENT, CARD, 0.80) if selected else CHIP)
         frame.itemconfigure(
-            entry["chip_text"], fill=ACCENT_DARK if selected else CHIP_TEXT
+            entry["chip_text"], fill=ACCENT if selected else CHIP_TEXT
         )
 
     # ------------------------------------------------------------------- main
 
     def _render_header(self, ws: core.Workspace, query: str = "") -> None:
+        if self.scope_mode == "fav":
+            self._set_main_dot(ACCENT)
+            _cfg(self.main_title, text="收藏")
+            _cfg(self.main_path, text="已收藏的对话 · 按最近排序")
+            count = len(self._visible_cards)
+            _cfg(self.main_meta, text=f"{count} 个收藏", fg=MUTED)
+            self._set_window_title(f"{core.APP_NAME} — 收藏")
+            _cfg(self.main_git, text="")
+            return
         if self.search_all and query:
             self._set_main_dot(ACCENT)
             _cfg(self.main_title, text="搜索结果")
@@ -586,6 +744,7 @@ class RowsMixin:
                 fg=MUTED,
             )
             self._set_window_title(f"{core.APP_NAME} — 搜索结果")
+            _cfg(self.main_git, text="")
             return
         self._set_main_dot(core.workspace_color(ws.name))
         _cfg(self.main_title, text=ws.name)
@@ -594,6 +753,7 @@ class RowsMixin:
         if not ws.exists:
             meta += " · 路径不存在"
         _cfg(self.main_meta, text=meta, fg=ROSE if not ws.exists else MUTED)
+        self._update_git_header(ws)
         self._set_window_title(f"{core.APP_NAME} — {ws.name}")
 
     def _set_window_title(self, title: str) -> None:
@@ -608,15 +768,33 @@ class RowsMixin:
 
     def _render_main(self) -> None:
         ws = self._selected()
+        if self.view_var.get() == "统计":
+            self._show_stats_view()
+            return
+        if self.view_var.get() == "Git" and ws is not None and ws.exists:
+            self._show_git_view(ws)
+            return
+        if self.view_var.get() == "Git":
+            self.view_var.set("对话")
+            self.view_seg.set("对话")
+        if self._stats_panel is not None:
+            self._stats_panel.grid_remove()
+        ws = self._selected()
         if ws is None:
             self._cancel_card_grow()
             self._card_target = None
             self._visible_cards = []
+            if self._git_panel is not None:
+                self._git_panel.grid_remove()
+            if self._stats_panel is not None:
+                self._stats_panel.grid_remove()
             self.main_content.grid_remove()
             self._ensure_empty_state()
             self.main_empty.grid()
             self._set_window_title(core.APP_NAME)
             return
+        if self._git_panel is not None:
+            self._git_panel.grid_remove()
         self.main_content.grid()
         if self.main_empty is not None:
             self.main_empty.grid_remove()
@@ -624,6 +802,7 @@ class RowsMixin:
         _cfg(self.btn_resume, state="normal" if ws.exists and ws.sessions else "disabled")
         _cfg(self.btn_folder, state="normal" if ws.exists else "disabled")
         _cfg(self.btn_shortcut, state="normal" if ws.exists else "disabled")
+        _cfg(self.btn_git, state="normal" if ws.exists else "disabled")
         _cfg(self.search, state="normal")
         self._render_sessions()
 
@@ -735,14 +914,27 @@ class RowsMixin:
 
     def _view_for(self, ws: core.Workspace, query: str) -> list[core.Session]:
         """Displayed sessions for the scope and query, cached for card growth."""
-        key = (ws.key, query, self.search_all, id(self.sessions), id(ws.sessions))
-        if key != self._view_key:
-            self._view_key = key
-            if query:
-                source = self.sessions if self.search_all else ws.sessions
-                self._view_list = [session for session in source if query in session.blob]
-            else:
-                self._view_list = ws.sessions
+        key = (
+            ws.key, query, self.scope_mode, id(self.sessions), id(ws.sessions),
+            len(self.favorites), self._content_version,
+        )
+        if key == self._view_key:
+            return self._view_list
+        self._view_key = key
+        if self.scope_mode == "all":
+            source = self.sessions
+        elif self.scope_mode == "fav":
+            source = [s for s in self.sessions if self._is_favorite(s)]
+        else:
+            source = ws.sessions
+        if query:
+            hits = self._content_hits
+            self._view_list = [
+                session for session in source
+                if query in self._haystack(session) or session.path in hits
+            ]
+        else:
+            self._view_list = source
         return self._view_list
 
     def _render_sessions(self) -> None:
@@ -752,6 +944,10 @@ class RowsMixin:
             self._visible_cards = []
             return
         query = self.search.get().strip().lower()
+        if query:
+            self._request_content_search(query, ws)
+        else:
+            self._clear_content_hits()
         sessions = self._view_for(ws, query)
         if self._cards_source is not sessions:
             # A new query or workspace starts at the top; a stale offset would
@@ -786,7 +982,7 @@ class RowsMixin:
                         font=self.k_group, anchor="w",
                     )
                     label.pack(side="left")
-                    line = tk.Frame(header, bg=BORDER, height=1, bd=0)
+                    line = tk.Frame(header, bg=LINE, height=1, bd=0)
                     line.pack(side="left", fill="x", expand=True, padx=(10, 8), pady=(0, 1))
                     self._group_headers[group] = header
                     self._group_labels[group] = label
@@ -794,7 +990,7 @@ class RowsMixin:
                 _cfg(
                     label,
                     text=f"{group} · {counts[group]}",
-                    fg=ACCENT if group == "今天" else DIM,
+                    fg=ACCENT if group == "今天" else (MUTED if group == "昨天" else DIM),
                 )
                 header.pack(
                     before=card.frame, fill="x", padx=(6, 9), pady=(10, 6)

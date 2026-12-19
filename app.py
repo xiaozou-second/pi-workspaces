@@ -18,14 +18,20 @@ from tkinter import filedialog, messagebox
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import core  # noqa: E402
 
-from rows import RowsMixin
+from rows import RowsMixin, _cfg
 from scroller import ScrollArea
 from widgets import Button, Pill, SearchEntry, Segmented, ask_text, round_corners
 from theme import (
     ACCENT,
+    ACCENT2,
     ACCENT_DARK,
-    ACCENT_HOVER,
+    AMBER,
+    AVATAR_INK,
     BG,
+    CARD_HOVER,
+    DARK_TITLEBAR,
+    GRAD_A,
+    GRAD_B,
     BORDER,
     CARD_HOVER,
     DIM,
@@ -36,10 +42,12 @@ from theme import (
     MUTED,
     PANEL,
     SPINE,
+    SURFACE,
     TEAL,
     TEXT,
 )
 
+_SCOPES = (("本工作区", "ws"), ("全部工作区", "all"), ("收藏", "fav"))
 ICON = Path(__file__).resolve().parent / "assets" / "pi.ico"
 ICON_PNG = Path(__file__).resolve().parent / "assets" / "pi.png"
 ERROR_LOG = core.STATE_DIR / "error.log"
@@ -88,7 +96,17 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self._group_labels: dict[str, tk.Label] = {}
         self._group_headers: dict[str, tk.Frame] = {}
         self._groups_key: tuple | None = None
-        self.search_all = bool(self.ui_state.get("searchAll"))
+        self.scope_mode = self.ui_state.get("searchScope") or (
+            "all" if self.ui_state.get("searchAll") else "ws"
+        )
+        self.search_all = self.scope_mode != "ws"
+        self.favorites: set[str] = set(self.ui_state.get("favorites") or [])
+        self.aliases: dict[str, str] = dict(self.ui_state.get("aliases") or {})
+        self._content_hits: dict[str, str] = {}
+        self._content_query = ""
+        self._content_token = 0
+        self._content_version = 0
+        self._active_sessions: set[str] = set()
         self._ws_rows: dict[str, dict] = {}
         self._ws_order: list[str] = []
         self._ws_empty: tk.Label | None = None
@@ -100,6 +118,15 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self._exists: dict[str, bool] = {}
         self._reveal_pending = False
         self._reveal_after: str | None = None
+        self._remote = None
+        self._tunnel = None
+        self.git_info: dict[str, core.GitInfo] = {}
+        self._previews: dict[str, str] = {}
+        self._watch_sig: int | None = None
+        self._watch_busy = False
+        self._git_panel = None
+        self._stats_panel = None
+        self._palette = None
         self.main_empty = None
 
         self._fonts()
@@ -114,6 +141,10 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.bind("<Control-r>", lambda _e: self._scan())
         self.bind("<F5>", lambda _e: self._scan())
         self.bind("<Control-n>", lambda _e: self._new_chat_selected())
+        self.bind("<Control-p>", self._quick_switch)
+        self.bind("<Control-g>", lambda _e: self._toggle_git())
+        for index, name in enumerate(("对话", "Git", "统计"), start=1):
+            self.bind(f"<Control-Key-{index}>", lambda _e, view=name: self._goto_view(view))
         self.bind("<Escape>", self._escape)
         self.bind("<Up>", lambda _e: self._move_selection(-1))
         self.bind("<Down>", lambda _e: self._move_selection(1))
@@ -123,6 +154,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.after(0, self._scan)
         self.after(40, self._poll_queue)
         self.after(1500, self._stats_loop)
+        self.after(4000, self._watch_tick)
 
     # ------------------------------------------------------------------ setup
 
@@ -182,7 +214,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self.update_idletasks()
             hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
             for attr in (20, 19):
-                value = ctypes.c_int(1)
+                value = ctypes.c_int(1 if DARK_TITLEBAR else 0)
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(
                     hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
                 )
@@ -218,24 +250,24 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.mode_var = tk.StringVar(value="标签页" if self.ui_state.get("openMode") != "window" else "新窗口")
         self.mode = Segmented(
             controls, ["标签页", "新窗口"], self.mode_var, self._on_mode,
-            width=148, height=32, font=self.k_small,
+            width=152, height=34, radius=11, font=self.k_small,
         )
         self.mode.pack(side="left", padx=(0, 8))
         self.refresh_btn = Button(
-            controls, "刷新", self._scan, width=66, height=32,
-            font=self.k_small, fill=PANEL, hover=CARD_HOVER,
-            text_color=MUTED, outline=BORDER, hover_text_color=TEXT,
+            controls, "刷新", self._scan, width=68, height=34, radius=12,
+            font=self.k_small, fill=SURFACE, hover=CARD_HOVER,
+            text_color=MUTED, hover_text_color=TEXT,
         )
         self.refresh_btn.pack(side="left", padx=(0, 8))
         self.settings_btn = Button(
-            controls, "设置", self._open_settings, width=62, height=32,
-            font=self.k_small, fill=PANEL, hover=CARD_HOVER,
-            text_color=MUTED, outline=BORDER, hover_text_color=TEXT,
+            controls, "设置", self._open_settings, width=64, height=34, radius=12,
+            font=self.k_small, fill=SURFACE, hover=CARD_HOVER,
+            text_color=MUTED, hover_text_color=TEXT,
         )
         self.settings_btn.pack(side="left", padx=(0, 8))
         self.add_btn = Button(
-            controls, "＋ 添加工作区", self._add_workspace, width=122, height=32,
-            font=self.k_button, fill=ACCENT, hover=ACCENT_HOVER,
+            controls, "＋ 添加工作区", self._add_workspace, width=122, height=34,
+            radius=12, font=self.k_button, fill=(GRAD_A, GRAD_B),
             text_color=ACCENT_DARK,
         )
         self.add_btn.pack(side="left")
@@ -276,16 +308,27 @@ class PiWorkspaces(RowsMixin, tk.Tk):
 
         main = tk.Frame(body, bg=PANEL, bd=0, highlightthickness=0)
         main.grid(row=0, column=1, sticky="nsew")
-        main.grid_rowconfigure(0, weight=1)
+        main.grid_rowconfigure(1, weight=1)
         main.grid_columnconfigure(0, weight=1)
 
+        # View switch sits above both pages so it stays reachable in Git view.
+        viewbar = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
+        viewbar.grid(row=0, column=0, sticky="ew", padx=22, pady=(16, 0))
+        viewbar.grid_columnconfigure(0, weight=1)
+        self.view_var = tk.StringVar(value="对话")
+        self.view_seg = Segmented(
+            viewbar, ["对话", "Git", "统计"], self.view_var, self._on_view,
+            width=186, height=30, radius=10, font=self.k_small,
+        )
+        self.view_seg.grid(row=0, column=1, sticky="e")
+
         self.main_content = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
-        self.main_content.grid(row=0, column=0, sticky="nsew")
+        self.main_content.grid(row=1, column=0, sticky="nsew")
         self.main_content.grid_columnconfigure(0, weight=1)
         self.main_content.grid_rowconfigure(3, weight=1)
 
         head = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
-        head.grid(row=0, column=0, sticky="ew", padx=22, pady=(18, 0))
+        head.grid(row=0, column=0, sticky="ew", padx=22, pady=(8, 0))
         head.grid_columnconfigure(1, weight=1)
         self.main_dot = tk.Canvas(
             head, width=12, height=12, bg=PANEL, bd=0, highlightthickness=0,
@@ -305,12 +348,16 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             head, text="", font=self.k_small, fg=MUTED, bg=PANEL, anchor="w"
         )
         self.main_meta.grid(row=2, column=1, sticky="w", pady=(5, 0))
+        self.main_git = tk.Label(
+            head, text="", font=self.k_small, fg=TEAL, bg=PANEL, anchor="w"
+        )
+        self.main_git.grid(row=3, column=1, sticky="w", pady=(3, 0))
 
         actions = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         actions.grid(row=1, column=0, sticky="ew", padx=22, pady=(13, 0))
         self.btn_new = Button(
-            actions, "＋ 新建对话", self._new_chat_selected, width=108, height=34,
-            font=self.k_button, fill=ACCENT, hover=ACCENT_HOVER,
+            actions, "＋ 新建对话", self._new_chat_selected, width=112, height=36,
+            radius=12, font=self.k_button, fill=(GRAD_A, GRAD_B),
             text_color=ACCENT_DARK,
         )
         self.btn_new.pack(side="left")
@@ -320,19 +367,21 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.btn_folder.pack(side="left", padx=(8, 0))
         self.btn_shortcut = self._outline_button(actions, "桌面快捷方式", self._shortcut_selected)
         self.btn_shortcut.pack(side="left", padx=(8, 0))
+        self.btn_git = self._outline_button(actions, "Git 管理", self._open_git)
+        self.btn_git.pack(side="left", padx=(8, 0))
 
         search_row = tk.Frame(self.main_content, bg=PANEL, bd=0, highlightthickness=0)
         search_row.grid(row=2, column=0, sticky="ew", padx=22, pady=(13, 0))
         search_row.grid_columnconfigure(0, weight=1)
         self.search = SearchEntry(
-            search_row, "搜索对话（标题、模型）", height=34, font=self.k_entry,
+            search_row, "搜索对话（标题、模型、内容）", height=36, font=self.k_entry,
             on_clear=self._on_search_clear,
         )
         self.search.grid(row=0, column=0, sticky="ew")
-        self.scope_var = tk.StringVar(value="全部工作区" if self.search_all else "本工作区")
+        self.scope_var = tk.StringVar(value=self._scope_label(self.scope_mode))
         self.scope = Segmented(
-            search_row, ["本工作区", "全部工作区"], self.scope_var, self._on_scope,
-            width=168, height=32, font=self.k_small,
+            search_row, [label for label, _mode in _SCOPES], self.scope_var, self._on_scope,
+            width=238, height=36, radius=11, font=self.k_small,
         )
         self.scope.grid(row=0, column=1, padx=(8, 0))
         self.search_count = tk.Label(
@@ -364,8 +413,8 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         )
         self.status_right.grid(row=0, column=2, sticky="e")
 
-        round_corners(sidebar, radius=16, fill=PANEL, outer=BG)
-        round_corners(main, radius=16, fill=PANEL, outer=BG)
+        round_corners(sidebar, radius=22, fill=PANEL, outer=BG)
+        round_corners(main, radius=22, fill=PANEL, outer=BG)
 
     def _accent_badge(self, parent):
         """A pink→lilac tile with rounded corners, painted once at startup."""
@@ -380,7 +429,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             highlightthickness=0, cursor="arrow",
         )
         image = tk.PhotoImage(width=size, height=size)
-        top, bottom = (255, 154, 209), (178, 151, 255)
+        top, bottom = (244, 141, 190), (168, 143, 243)
         rows = []
         for y in range(size):
             row = []
@@ -403,7 +452,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         canvas.create_image(0, 0, image=image, anchor="nw")
         canvas.create_text(
             size / 2, size / 2, text="π", font=self.k_pi,
-            fill=ACCENT_DARK, anchor="center",
+            fill=AVATAR_INK, anchor="center",
         )
         canvas._gradient = image
         return canvas
@@ -413,7 +462,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             return
         main = self.main_content.master
         self.main_empty = tk.Frame(main, bg=PANEL, bd=0, highlightthickness=0)
-        self.main_empty.grid(row=0, column=0, sticky="nsew")
+        self.main_empty.grid(row=1, column=0, sticky="nsew")
         self.main_empty.grid_remove()
         tk.Label(
             self.main_empty, text="π", font=self.k_big_pi, fg=ACCENT, bg=PANEL
@@ -430,18 +479,18 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         ).place(relx=0.5, rely=0.53, anchor="center")
         Button(
             self.main_empty, "＋ 添加工作区", self._add_workspace,
-            width=130, height=36, radius=10, font=self.k_button,
-            fill=ACCENT, hover=ACCENT_HOVER, text_color=ACCENT_DARK,
+            width=136, height=38, radius=13, font=self.k_button,
+            fill=(GRAD_A, GRAD_B), text_color=ACCENT_DARK,
         ).place(relx=0.5, rely=0.61, anchor="center")
         for label in getattr(main, "_corner_labels", ()):
             label.lift()
 
     def _outline_button(self, parent, text, command):
-        width = max(94, self.k_small.measure(text) + 18)
+        width = max(96, self.k_small.measure(text) + 20)
         return Button(
-            parent, text, command, width=width, height=34,
-            font=self.k_small, fill=PANEL, hover=CARD_HOVER,
-            text_color=MUTED, outline=BORDER, hover_text_color=TEXT,
+            parent, text, command, width=width, height=36, radius=12,
+            font=self.k_small, fill=SURFACE, hover=CARD_HOVER,
+            text_color=MUTED, hover_text_color=TEXT,
         )
 
     # ------------------------------------------------------------------- data
@@ -512,9 +561,11 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.refresh_btn.configure(state="disabled", text="扫描中")
         self.add_btn.configure(state="disabled")
         self._set_status("正在扫描会话…")
+        paths = self._state_paths()
+        git_paths = list(dict.fromkeys([ws.path for ws in self.workspaces] + paths))
         threading.Thread(
             target=self._scan_worker,
-            args=(self._state_paths(),),
+            args=(paths, git_paths),
             daemon=True,
         ).start()
 
@@ -530,7 +581,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self._scan_again = False
             self.after(50, self._scan)
 
-    def _scan_worker(self, paths: list[str]) -> None:
+    def _scan_worker(self, paths: list[str], git_paths: list[str] | None = None) -> None:
         try:
             sessions = core.scan_sessions()
             exists = core.existing_paths(paths + [s.cwd for s in sessions])
@@ -539,7 +590,14 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self.queue.put(
                 {"kind": "scan", "sessions": sessions, "exists": exists}
             )
-            self.queue.put({"kind": "stats", "data": core.pi_process_stats()})
+            self.queue.put({
+                "kind": "stats",
+                "data": core.pi_process_stats(),
+                "active": core.pi_active_sessions(),
+            })
+            if git_paths:
+                # Git status shells out per repo; it lands after the first paint.
+                self.queue.put({"kind": "git", "data": core.git_info_many(git_paths)})
         except Exception as exc:  # keep the UI alive on bad session files
             self.queue.put({"kind": "error", "error": str(exc)})
 
@@ -569,6 +627,24 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         elif kind == "stats":
             self._set_stats(item.get("data"))
             self._stats_running = False
+            self._on_active_sessions(item.get("active"))
+        elif kind == "content":
+            self._on_content_hits(item)
+        elif kind == "git":
+            self._on_git_info(item.get("data") or {})
+        elif kind == "watch":
+            self._watch_busy = False
+            sig = item.get("sig")
+            if sig is not None:
+                if self._watch_sig is not None and sig != self._watch_sig and not self.scanning:
+                    self._scan()
+                self._watch_sig = sig
+        elif kind == "flash":
+            self._flash(str(item.get("text") or ""))
+        elif kind == "error_msg":
+            messagebox.showerror(item.get("title") or "出错了", str(item.get("error")), parent=self)
+        elif kind == "remote_url":
+            self._show_remote_urls(item["urls"], item["hint"])
         elif kind == "error":
             self.scanning = False
             self.refresh_btn.configure(state="normal", text="刷新")
@@ -622,7 +698,19 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             data = core.pi_process_stats()
         except Exception:
             data = None
-        self.queue.put({"kind": "stats", "data": data})
+        try:
+            active = core.pi_active_sessions()
+        except Exception:
+            active = None
+        self.queue.put({"kind": "stats", "data": data, "active": active})
+
+    def _on_active_sessions(self, paths) -> None:
+        active = set(paths or ())
+        if active == self._active_sessions:
+            return
+        self._active_sessions = active
+        self._cards_source = None
+        self._render_sessions()
 
     def _set_stats(self, stats) -> None:
         if stats is None:
@@ -710,6 +798,19 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             return
         menu = self._context_menu()
         menu.delete(0, "end")
+        menu.add_command(
+            label="Git 管理…", command=self._open_git,
+            state="normal" if ws.exists else "disabled",
+        )
+        menu.add_command(
+            label="在编辑器中打开", command=self._open_editor,
+            state="normal" if ws.exists and core.editor_path() else "disabled",
+        )
+        menu.add_command(
+            label="在终端中打开", command=self._open_terminal,
+            state="normal" if ws.exists else "disabled",
+        )
+        menu.add_separator()
         menu.add_command(label="新建对话", command=lambda: self._new_chat(key))
         menu.add_command(label="新建命名对话…", command=lambda: self._new_named_chat(key))
         menu.add_command(
@@ -719,6 +820,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         )
         menu.add_separator()
         menu.add_command(label="打开目录", command=self._open_folder, state="normal" if ws.exists else "disabled")
+        menu.add_command(label="复制工作区路径", command=self._copy_workspace_path)
         menu.add_command(label="重命名", command=self._rename_selected)
         menu.add_command(
             label="取消置顶" if ws.pinned else "置顶",
@@ -743,7 +845,16 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         menu.add_command(label="在资源管理器中显示", command=lambda: self._reveal_session(session))
         menu.add_command(label="复制会话路径", command=lambda: self._copy_session_path(session))
         menu.add_command(label="复制会话 ID", command=lambda: self._copy_session_id(session))
+        menu.add_command(label="导出为 Markdown…", command=lambda: self._export_session(session))
+        menu.add_command(
+            label="复制为 Markdown", command=lambda: self._copy_session_markdown(session)
+        )
         menu.add_separator()
+        menu.add_command(
+            label="取消收藏" if self._is_favorite(session) else "收藏对话",
+            command=lambda: self._toggle_favorite(session),
+        )
+        menu.add_command(label="重命名…", command=lambda: self._rename_session(session))
         menu.add_command(label="删除会话（回收站）", command=lambda: self._delete_session(session))
         try:
             menu.tk_popup(event.x_root, event.y_root)
@@ -760,16 +871,132 @@ class PiWorkspaces(RowsMixin, tk.Tk):
 
     def _hint_text(self) -> str:
         if self.ui_state.get("autoDiscover", True):
-            return "F5 刷新 · Ctrl+F 搜索 · 右键更多"
+            return "F5 刷新 · Ctrl+F 搜索 · Ctrl+P 跳转 · 右键更多"
         return "自动发现已关闭 · 可在「设置」中开启"
+
+    # --------------------------------------------------------------- scopes
+
+    def _scope_label(self, mode: str) -> str:
+        return next((label for label, value in _SCOPES if value == mode), _SCOPES[0][0])
+
+    def _scope_mode_of(self, label: str) -> str:
+        return next((mode for text, mode in _SCOPES if text == label), "ws")
 
     def _on_scope(self, value: str) -> None:
         if self.scope_var.get() != value:
             self.scope.set(value)
-        self.search_all = value == "全部工作区"
-        self.ui_state["searchAll"] = self.search_all
+        self.scope_mode = self._scope_mode_of(value)
+        self.search_all = self.scope_mode != "ws"
+        self.ui_state["searchScope"] = self.scope_mode
+        self.ui_state["searchAll"] = self.scope_mode == "all"
         self._save_state()
+        self._clear_content_hits()
+        self._cards_source = None
         self._render_sessions()
+
+    # ------------------------------------------------------ content search
+
+    def _clear_content_hits(self) -> None:
+        if self._content_query or self._content_hits:
+            self._content_query = ""
+            self._content_hits = {}
+            self._content_token += 1
+            self._content_version += 1
+
+    def _request_content_search(self, query: str, ws) -> None:
+        if query == self._content_query:
+            return
+        self._content_query = query
+        self._content_token += 1
+        self._content_hits = {}
+        self._content_version += 1
+        if len(query) < 2:
+            return
+        if self.scope_mode == "all":
+            source = self.sessions
+        elif self.scope_mode == "fav":
+            source = [s for s in self.sessions if self._is_favorite(s)]
+        else:
+            source = ws.sessions if ws is not None else []
+        candidates = [s for s in source if query not in self._haystack(s)][:80]
+        if not candidates:
+            return
+        token = self._content_token
+
+        def worker() -> None:
+            try:
+                hits = core.search_content(query, candidates)
+            except Exception:
+                hits = {}
+            self.queue.put({"kind": "content", "token": token, "hits": hits})
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_content_hits(self, item: dict) -> None:
+        if item.get("token") != self._content_token:
+            return
+        self._content_hits = item.get("hits") or {}
+        self._content_version += 1
+        if not self._content_hits:
+            return
+        self._cards_source = None
+        self._render_sessions()
+
+    # -------------------------------------------------- session metadata
+
+    def _is_favorite(self, session: core.Session) -> bool:
+        return session.path in self.favorites
+
+    def _session_title(self, session: core.Session) -> str:
+        return self.aliases.get(session.path) or session.title
+
+    def _haystack(self, session: core.Session) -> str:
+        alias = self.aliases.get(session.path)
+        return session.blob if not alias else f"{session.blob}\n{alias.lower()}"
+
+    def _toggle_favorite(self, session: core.Session) -> None:
+        if session.path in self.favorites:
+            self.favorites.discard(session.path)
+            message = "已取消收藏"
+        else:
+            self.favorites.add(session.path)
+            message = "已收藏对话"
+        self.ui_state["favorites"] = sorted(self.favorites)
+        self._save_state()
+        self._cards_source = None
+        self._render_sessions()
+        self._flash(message)
+
+    def _rename_session(self, session: core.Session) -> None:
+        name = ask_text(
+            self, "重命名对话", "显示名称（留空恢复默认标题）：", self.k_body,
+            initial=self.aliases.get(session.path, ""),
+        )
+        if name is None:
+            return
+        if name.strip():
+            self.aliases[session.path] = name.strip()
+        else:
+            self.aliases.pop(session.path, None)
+        self.ui_state["aliases"] = dict(self.aliases)
+        self._save_state()
+        self._cards_source = None
+        self._render_sessions()
+        self._flash("已重命名对话")
+
+    def _open_terminal(self) -> None:
+        ws = self._selected()
+        if ws is None:
+            return
+        if not ws.exists:
+            messagebox.showerror("路径不存在", ws.path, parent=self)
+            return
+        try:
+            core.open_shell(ws.path)
+        except Exception as exc:
+            messagebox.showerror("无法打开终端", str(exc), parent=self)
+            return
+        self._flash("已打开终端")
 
     def _move_selection(self, delta: int) -> None:
         if not self.workspaces:
@@ -862,6 +1089,12 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         menu.add_command(label="打开状态目录", command=self._open_state_dir)
         menu.add_command(label="查看错误日志", command=self._show_error_log)
         menu.add_separator()
+        if self._remote is None:
+            menu.add_command(label="开启手机远控（局域网）", command=self._toggle_remote)
+            menu.add_command(label="开启手机远控（公网隧道）", command=lambda: self._toggle_remote(True))
+        else:
+            menu.add_command(label="关闭手机远控", command=self._toggle_remote)
+        menu.add_separator()
         menu.add_command(
             label=f"关于 {core.APP_NAME} {core.APP_VERSION}", command=self._about
         )
@@ -887,6 +1120,242 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self._rediscover()
             self._render_all()
         self._flash("已开启自动发现" if enabled else "已关闭自动发现")
+
+    def _toggle_remote(self, tunnel: bool = False) -> None:
+        if self._remote is not None:
+            srv, tun = self._remote, self._tunnel
+            self._remote = None
+            self._tunnel = None
+            threading.Thread(target=lambda: (tun and tun.stop(), srv.stop()), daemon=True).start()
+            self._flash("已关闭手机远控")
+            return
+        try:
+            import remote as remote_mod
+
+            cfg = remote_mod.load_config()
+            port = int(cfg.get("port") or remote_mod.DEFAULT_PORT)
+            srv = remote_mod.RemoteServer("0.0.0.0", port)
+            srv.start()
+        except Exception as exc:
+            messagebox.showerror("无法启动手机远控", str(exc), parent=self)
+            return
+        self._remote = srv
+        if not tunnel:
+            self._show_remote_urls(srv.urls(), "同一 Wi-Fi 或 Tailscale 下用手机浏览器打开：")
+            return
+        try:
+            import remote as remote_mod
+
+            tun = remote_mod.Tunnel(
+                srv.port,
+                on_url=lambda url: self.queue.put(
+                    {"kind": "remote_url", "urls": [f"{url}/?token={srv.token}"], "hint": "公网隧道已就绪，手机浏览器打开："}
+                ),
+            )
+        except Exception as exc:
+            self._show_remote_urls(srv.urls(), f"隧道启动失败：{exc}\n局域网地址：")
+            return
+        if not tun.start():
+            self._show_remote_urls(
+                srv.urls(),
+                "未找到 cloudflared，无法建立公网隧道。\n安装后再试，或使用局域网地址：",
+            )
+            return
+        self._tunnel = tun
+        self._flash("正在建立公网隧道…")
+
+    def _show_remote_urls(self, urls: list[str], hint: str) -> None:
+        if not urls:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(urls[0])
+        except tk.TclError:
+            pass
+        messagebox.showinfo(
+            "手机远控",
+            f"{hint}\n\n" + "\n".join(urls) + "\n\n链接已复制到剪贴板。",
+            parent=self,
+        )
+
+    def _watch_tick(self) -> None:
+        if not self._watch_busy and not self.scanning:
+            self._watch_busy = True
+
+            def worker() -> None:
+                try:
+                    sig = core.sessions_signature()
+                except Exception:
+                    sig = None
+                self.queue.put({"kind": "watch", "sig": sig})
+
+            threading.Thread(target=worker, daemon=True).start()
+        self.after(4000, self._watch_tick)
+
+    def _on_git_info(self, data: dict) -> None:
+        self.git_info = data
+        self._render_workspaces()
+        ws = self._selected()
+        if ws is not None:
+            self._update_git_header(ws)
+
+    def _update_git_header(self, ws: core.Workspace) -> None:
+        info = self.git_info.get(ws.key)
+        if info is None or not info.is_repo:
+            _cfg(self.main_git, text="")
+            return
+        bits = [f"⎇ {info.branch or ('detached HEAD' if info.detached else 'git')}"]
+        bits.append(f"{info.dirty} 处改动" if info.dirty else "工作区干净")
+        if info.ahead:
+            bits.append(f"↑{info.ahead}")
+        if info.behind:
+            bits.append(f"↓{info.behind}")
+        _cfg(self.main_git, text="  ·  ".join(bits), fg=AMBER if info.dirty else TEAL)
+
+    def _goto_view(self, name: str) -> None:
+        if self.view_var.get() != name:
+            self.view_var.set(name)
+            self.view_seg.set(name)
+        self._on_view(name)
+
+    def _on_view(self, value: str) -> None:
+        if self.view_var.get() != value:
+            self.view_seg.set(value)
+        if value == "统计":
+            self._show_stats_view()
+            return
+        if value != "Git":
+            self._render_main()
+            return
+        ws = self._selected()
+        if ws is None or not ws.exists:
+            self.view_var.set("对话")
+            self.view_seg.set("对话")
+            self._flash("先选择一个存在的工作区")
+            self._render_main()
+            return
+        self._show_git_view(ws)
+
+    def _show_stats_view(self) -> None:
+        """Swap the main panel to the usage overview page."""
+        if self._stats_panel is None:
+            from stats import StatsPanel
+
+            self._stats_panel = StatsPanel(self)
+            self._stats_panel.grid(row=1, column=0, sticky="nsew")
+        else:
+            self._stats_panel.refresh()
+            self._stats_panel.grid()
+        if self._git_panel is not None:
+            self._git_panel.grid_remove()
+        self.main_content.grid_remove()
+        if self.main_empty is not None:
+            self.main_empty.grid_remove()
+
+    def _show_git_view(self, ws: core.Workspace) -> None:
+        """Swap the main panel to the embedded Git page for `ws`."""
+        if self._git_panel is None:
+            from gitpanel import GitPanel
+
+            self._git_panel = GitPanel(self, ws)
+            self._git_panel.grid(row=1, column=0, sticky="nsew")
+        else:
+            if self._git_panel.ws.key != ws.key:
+                self._git_panel.set_workspace(ws)
+            self._git_panel.grid()
+        if self._stats_panel is not None:
+            self._stats_panel.grid_remove()
+        self.main_content.grid_remove()
+        if self.main_empty is not None:
+            self.main_empty.grid_remove()
+
+    def _open_git(self) -> None:
+        """Switch the main panel to the Git view for the selected workspace."""
+        if self.view_var.get() != "Git":
+            self.view_var.set("Git")
+            self.view_seg.set("Git")
+        self._on_view("Git")
+
+    def _toggle_git(self) -> None:
+        if self.view_var.get() == "Git":
+            self.view_var.set("对话")
+            self.view_seg.set("对话")
+            self._render_main()
+        else:
+            self._open_git()
+
+    def _open_editor(self) -> None:
+        ws = self._selected()
+        if ws is None:
+            return
+        if not ws.exists:
+            messagebox.showerror("路径不存在", ws.path, parent=self)
+            return
+        try:
+            core.open_in_editor(ws.path)
+        except Exception as exc:
+            messagebox.showerror("无法打开编辑器", str(exc), parent=self)
+            return
+        self._flash("已在编辑器中打开")
+
+    def _export_session(self, session: core.Session) -> None:
+        default = core.safe_filename(session.title or "session") + ".md"
+        target = filedialog.asksaveasfilename(
+            parent=self, title="导出对话为 Markdown", defaultextension=".md",
+            initialfile=default, filetypes=[("Markdown", "*.md"), ("所有文件", "*.*")],
+        )
+        if not target:
+            return
+
+        def worker() -> None:
+            try:
+                text = core.session_markdown(session.path, session.title)
+                Path(target).write_text(text, encoding="utf-8")
+                self.queue.put({"kind": "flash", "text": f"已导出 {Path(target).name}"})
+            except Exception as exc:
+                self.queue.put({"kind": "error_msg", "title": "导出失败", "error": str(exc)})
+
+        self._flash("正在导出对话…")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _quick_switch(self, _event=None) -> None:
+        from palette import QuickSwitch
+
+        if self._palette is not None:
+            try:
+                if self._palette.winfo_exists():
+                    self._palette.destroy()
+                    self._palette = None
+                    return
+            except Exception:
+                pass
+        self._palette = QuickSwitch(self)
+
+    def _adopt_path(self, path: str) -> None:
+        """Register a directory (e.g. a fresh worktree) as a workspace."""
+        path = os.path.abspath(path)
+        key = core.norm_key(path)
+        if key in self.by_key:
+            self._select(key)
+            return
+        self.ui_state["workspaces"].append(
+            {
+                "path": path,
+                "name": "",
+                "pinned": False,
+                "lastOpened": time.time(),
+                "added": time.time(),
+            }
+        )
+        self.ui_state["hidden"] = [
+            item for item in self.ui_state.get("hidden", [])
+            if core.norm_key(item) != key
+        ]
+        self.ui_state["lastSelected"] = key
+        self._save_state(now=True)
+        self.selected_key = key
+        self._reveal_pending = True
+        self._scan()
 
     def _open_state_dir(self) -> None:
         try:
@@ -927,28 +1396,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         path = self._choose_directory(initial)
         if not path:
             return
-        path = os.path.abspath(path)
-        key = core.norm_key(path)
-        if key in self.by_key:
-            self._select(key)
-            return
-        self.ui_state["workspaces"].append(
-            {
-                "path": path,
-                "name": "",
-                "pinned": False,
-                "lastOpened": time.time(),
-                "added": time.time(),
-            }
-        )
-        self.ui_state["hidden"] = [
-            p for p in self.ui_state.get("hidden", []) if core.norm_key(p) != key
-        ]
-        self.ui_state["lastSelected"] = key
-        self._save_state(now=True)
-        self.selected_key = key
-        self._reveal_pending = True
-        self._scan()
+        self._adopt_path(path)
 
     def _remove_selected(self) -> None:
         ws = self._selected()
@@ -1128,7 +1576,34 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.clipboard_append(session.path)
         self._flash("已复制会话路径")
 
+    def _copy_session_markdown(self, session: core.Session) -> None:
+        try:
+            text = core.session_markdown(session.path, session.title)
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self._flash("已复制 Markdown 摘要")
+        except Exception as exc:
+            messagebox.showerror("复制失败", str(exc), parent=self)
+
+    def _copy_workspace_path(self) -> None:
+        ws = self._selected()
+        if ws is None:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(ws.path)
+        self._flash("已复制工作区路径")
+
     def _on_close(self) -> None:
+        if self._remote is not None:
+            srv, tun = self._remote, self._tunnel
+            self._remote = None
+            self._tunnel = None
+            try:
+                if tun is not None:
+                    tun.stop()
+                srv.stop()
+            except Exception:
+                pass
         try:
             self.ui_state["geometry"] = self.geometry()
             if self.selected_key:

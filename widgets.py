@@ -15,17 +15,25 @@ import tkinter as tk
 from theme import (
     ACCENT,
     ACCENT_DARK,
-    ACCENT_HOVER,
     BG,
     BORDER,
     CARD,
     CARD_HOVER,
     CHIP,
     CHIP_TEXT,
+    DARK_TITLEBAR,
     DIM,
+    FOCUS,
+    GRAD_A,
+    GRAD_B,
     MUTED,
     PANEL,
+    PILL_BORDER,
+    SEG_ON,
+    SEG_TRACK,
+    SURFACE,
     TEXT,
+    mix,
     round_points,
 )
 
@@ -37,8 +45,56 @@ def _parent_bg(widget, fallback: str = PANEL) -> str:
         return fallback
 
 
+def _gradient_image(width: int, height: int, radius: float, start: str,
+                    end: str, outer: str) -> tk.PhotoImage:
+    """Diagonal gradient clipped to a rounded rect, corners blended to `outer`."""
+    image = tk.PhotoImage(width=width, height=height)
+    ca = tuple(int(start[i:i + 2], 16) for i in (1, 3, 5))
+    cb = tuple(int(end[i:i + 2], 16) for i in (1, 3, 5))
+    co = tuple(int(outer[i:i + 2], 16) for i in (1, 3, 5))
+    span_x = max(1, width - 1)
+    span_y = max(1, height - 1)
+    rows = []
+    for y in range(height):
+        row = []
+        # Rows in the middle of the shape need no corner math.
+        corner_row = y + 0.5 < radius or height - (y + 0.5) < radius
+        ty = y / span_y
+        for x in range(width):
+            t = (x / span_x + ty) / 2
+            grad = (
+                ca[0] + (cb[0] - ca[0]) * t,
+                ca[1] + (cb[1] - ca[1]) * t,
+                ca[2] + (cb[2] - ca[2]) * t,
+            )
+            coverage = 1.0
+            if corner_row:
+                near_x = min(x + 0.5, width - (x + 0.5))
+                near_y = min(y + 0.5, height - (y + 0.5))
+                if near_x < radius and near_y < radius:
+                    dist = ((radius - near_x) ** 2 + (radius - near_y) ** 2) ** 0.5
+                    coverage = max(0.0, min(1.0, radius - dist + 0.5))
+            if coverage >= 1.0:
+                row.append("#%02x%02x%02x" % (
+                    int(round(grad[0])), int(round(grad[1])), int(round(grad[2]))
+                ))
+            elif coverage <= 0.0:
+                row.append("#%02x%02x%02x" % co)
+            else:
+                row.append("#%02x%02x%02x" % tuple(
+                    int(round(o + (g - o) * coverage)) for o, g in zip(co, grad)
+                ))
+        rows.append("{" + " ".join(row) + "}")
+    image.put(" ".join(rows))
+    return image
+
+
 class Button(tk.Canvas):
-    """A rounded flat button with hover, disabled and keyboard invocation."""
+    """A rounded flat button with hover, disabled and keyboard invocation.
+
+    `fill` may be a (start, end) pair to paint a diagonal gradient instead of
+    a flat color; the hover state then uses a lightened gradient.
+    """
 
     def __init__(
         self,
@@ -50,8 +106,8 @@ class Button(tk.Canvas):
         height: int = 32,
         radius: int = 9,
         font=None,
-        fill: str = PANEL,
-        hover: str = CARD_HOVER,
+        fill=PANEL,
+        hover=CARD_HOVER,
         text_color: str = TEXT,
         outline: str = "",
         hover_text_color: str | None = None,
@@ -63,10 +119,26 @@ class Button(tk.Canvas):
             highlightthickness=0, cursor="hand2", takefocus=1,
         )
         self._cw, self._ch = width, height
-        self._fill, self._hover = fill, hover
+        self._gradient = isinstance(fill, tuple)
+        self._images: dict[bool, tk.PhotoImage] = {}
+        self._image_id = None
+        if self._gradient:
+            start, end = fill
+            hover_pair = hover if isinstance(hover, tuple) else (
+                mix(start, "#ffffff", 0.14), mix(end, "#ffffff", 0.14)
+            )
+            self._fill, self._hover = start, hover_pair[0]
+            self._images = {
+                False: _gradient_image(width, height, radius, start, end, bg),
+                True: _gradient_image(width, height, radius, hover_pair[0], hover_pair[1], bg),
+            }
+            self._outline = ""
+            self._image_id = self.create_image(0, 0, image=self._images[False], anchor="nw")
+        else:
+            self._fill, self._hover = fill, hover
+            self._outline = outline
         self._text_color = text_color
         self._hover_text_color = hover_text_color or text_color
-        self._outline = outline
         self._command = command
         self._text = text
         self._state = "normal"
@@ -74,8 +146,11 @@ class Button(tk.Canvas):
         self._pressed = False
         self._shape_id = self.create_polygon(
             round_points(0.5, 0.5, width - 0.5, height - 0.5, radius),
-            smooth=True, splinesteps=3, fill=fill, outline=outline,
+            smooth=True, splinesteps=3, fill=self._fill,
+            outline="" if self._gradient else outline,
         )
+        if self._gradient:
+            self.itemconfigure(self._shape_id, state="hidden")
         self._label_id = self.create_text(
             width / 2, height / 2, text=text, font=font, fill=text_color,
         )
@@ -119,14 +194,23 @@ class Button(tk.Canvas):
     # --------------------------------------------------------------- paint
 
     def _paint(self) -> None:
+        active = self._over or self._pressed
         if self._state == "disabled":
-            fill, outline, ink = PANEL, BORDER, DIM
-        else:
-            active = self._over or self._pressed
-            fill = self._hover if active else self._fill
-            outline = self._outline
+            ink = DIM
+            if self._gradient:
+                self.itemconfigure(self._image_id, state="hidden")
+                self.itemconfigure(self._shape_id, state="normal")
+            self.itemconfigure(self._shape_id, fill=PANEL, outline=BORDER)
+        elif self._gradient:
+            self.itemconfigure(self._shape_id, state="hidden")
+            self.itemconfigure(
+                self._image_id, image=self._images[active], state="normal"
+            )
             ink = self._hover_text_color if active else self._text_color
-        self.itemconfigure(self._shape_id, fill=fill, outline=outline)
+        else:
+            fill = self._hover if active else self._fill
+            self.itemconfigure(self._shape_id, fill=fill, outline=self._outline)
+            ink = self._hover_text_color if active else self._text_color
         self.itemconfigure(self._label_id, fill=ink)
         self.configure(cursor="hand2" if self._state == "normal" else "arrow")
 
@@ -195,11 +279,11 @@ class Segmented(tk.Canvas):
         height: int = 32,
         radius: int = 9,
         font=None,
-        track: str = PANEL,
-        selected: str = CARD_HOVER,
-        hover: str = CARD,
+        track: str = SEG_TRACK,
+        selected: str = SEG_ON,
+        hover: str = CARD_HOVER,
         text: str = TEXT,
-        muted: str = MUTED,
+        muted: str = DIM,
     ) -> None:
         bg = _parent_bg(master)
         super().__init__(
@@ -251,6 +335,7 @@ class Segmented(tk.Canvas):
                 fill=self._selected_color if active else (
                     self._hover_color if hovered else self._track_color
                 ),
+                outline=PILL_BORDER if active else "",
             )
             self.itemconfigure(
                 self._labels[index],
@@ -294,7 +379,7 @@ class SearchEntry(tk.Canvas):
         width: int = 400,
         height: int = 34,
         font=None,
-        radius: int = 9,
+        radius: int = 11,
         on_clear=None,
     ) -> None:
         bg = _parent_bg(master)
@@ -312,19 +397,22 @@ class SearchEntry(tk.Canvas):
         self._width = width
         self._shape_id = self.create_polygon(
             round_points(0.5, 0.5, width - 0.5, height - 0.5, radius),
-            smooth=True, splinesteps=3, fill=CARD, outline=BORDER,
+            smooth=True, splinesteps=3, fill=SURFACE, outline=BORDER,
         )
         # A drawn magnifier keeps the icon crisp at every DPI.
-        self.create_oval(12, 12, 20, 20, outline=DIM, width=1)
-        self.create_line(19, 19, 23, 23, fill=DIM, width=1)
+        mid = height / 2
+        self._icon = (
+            self.create_oval(12, mid - 5, 22, mid + 5, outline=DIM, width=2),
+            self.create_line(20.5, mid + 3.5, 25, mid + 8, fill=DIM, width=2, capstyle="round"),
+        )
         self.entry = tk.Entry(
             self, bd=0, highlightthickness=0, relief="flat",
-            bg=CARD, fg=TEXT, insertbackground=TEXT,
+            bg=SURFACE, fg=TEXT, insertbackground=TEXT,
             font=font, exportselection=False,
         )
         self._window_id = self.create_window(
-            30, height / 2, window=self.entry, anchor="w",
-            width=width - 58, height=height - 12,
+            34, height / 2, window=self.entry, anchor="w",
+            width=width - 62, height=height - 12,
         )
         self._clear_id = self.create_text(
             width - 16, height / 2, text="×", font=font, fill=DIM,
@@ -422,11 +510,11 @@ class SearchEntry(tk.Canvas):
             self._shape_id,
             *round_points(0.5, 0.5, width - 0.5, height - 0.5, self._radius),
         )
-        self.coords(self._window_id, 30, height / 2)
-        self.coords(self._clear_id, width - 16, height / 2)
+        self.coords(self._window_id, 34, height / 2)
+        self.coords(self._clear_id, width - 18, height / 2)
         line = max(16, self._font.metrics("linespace") + 4)
         self.itemconfigure(
-            self._window_id, width=max(20, width - 58), height=line
+            self._window_id, width=max(20, width - 62), height=line
         )
 
     def _show_placeholder(self) -> None:
@@ -457,12 +545,79 @@ class SearchEntry(tk.Canvas):
 
     def _on_focus_in(self, _event=None) -> None:
         self._clear_placeholder()
-        self.itemconfigure(self._shape_id, outline=ACCENT)
+        self.itemconfigure(self._shape_id, outline=FOCUS)
 
     def _on_focus_out(self, _event=None) -> None:
         self.itemconfigure(self._shape_id, outline=BORDER)
         if not self.entry.get():
             self._show_placeholder()
+
+
+class Tooltip:
+    """Delayed hover tip; `text_fn` returns the text or "" to stay hidden."""
+
+    def __init__(self, widget, text_fn, *, delay: int = 450, width: int = 320) -> None:
+        self.widget = widget
+        self.text_fn = text_fn
+        self.delay = delay
+        self.width = width
+        self._after: str | None = None
+        self._win: tk.Toplevel | None = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<Button-1>", self._hide, add="+")
+        widget.bind("<Destroy>", self._hide, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._cancel()
+        self._after = self.widget.after(self.delay, self._show)
+
+    def _cancel(self) -> None:
+        if self._after is not None:
+            try:
+                self.widget.after_cancel(self._after)
+            except Exception:
+                pass
+            self._after = None
+
+    def _show(self) -> None:
+        self._after = None
+        try:
+            text = self.text_fn()
+        except Exception:
+            text = ""
+        if not text:
+            return
+        win = tk.Toplevel(self.widget)
+        win.withdraw()
+        win.overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        body = tk.Frame(win, bg=BORDER, bd=0, highlightthickness=0)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body, text=text, bg=CARD, fg=TEXT,
+            font=getattr(self.widget.winfo_toplevel(), "k_tiny", None),
+            justify="left", wraplength=self.width, padx=10, pady=7, anchor="w",
+        ).pack(fill="both", expand=True, padx=1, pady=1)
+        win.update_idletasks()
+        x, y = self.widget.winfo_pointerxy()
+        x = min(x + 14, win.winfo_screenwidth() - win.winfo_reqwidth() - 8)
+        y = min(y + 20, win.winfo_screenheight() - win.winfo_reqheight() - 8)
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        win.deiconify()
+        self._win = win
+
+    def _hide(self, _event=None) -> None:
+        self._cancel()
+        if self._win is not None:
+            try:
+                self._win.destroy()
+            except Exception:
+                pass
+            self._win = None
 
 
 def ask_text(parent, title: str, prompt: str, font, initial: str = ""):
@@ -479,9 +634,9 @@ def ask_text(parent, title: str, prompt: str, font, initial: str = ""):
         body, text=prompt, font=font, fg=TEXT, bg=PANEL, anchor="w",
     ).pack(fill="x")
     entry = tk.Entry(
-        body, font=font, bg=CARD, fg=TEXT, insertbackground=TEXT,
+        body, font=font, bg=SURFACE, fg=TEXT, insertbackground=TEXT,
         relief="flat", bd=0, highlightthickness=1,
-        highlightbackground=BORDER, highlightcolor=ACCENT,
+        highlightbackground=BORDER, highlightcolor=FOCUS,
     )
     entry.pack(fill="x", pady=(10, 14), ipady=6)
     if initial:
@@ -500,12 +655,13 @@ def ask_text(parent, title: str, prompt: str, font, initial: str = ""):
     row = tk.Frame(body, bg=PANEL)
     row.pack(fill="x")
     Button(
-        row, "确定", ok, width=76, height=30, font=font,
-        fill=ACCENT, hover=ACCENT_HOVER, text_color=ACCENT_DARK,
+        row, "确定", ok, width=76, height=30, radius=12, font=font,
+        fill=(GRAD_A, GRAD_B), text_color=ACCENT_DARK,
     ).pack(side="right")
     Button(
-        row, "取消", cancel, width=76, height=30, font=font,
-        fill=PANEL, hover=CARD_HOVER, text_color=MUTED, outline=BORDER,
+        row, "取消", cancel, width=76, height=30, radius=12, font=font,
+        fill=SURFACE, hover=CARD_HOVER, text_color=MUTED,
+        hover_text_color=TEXT,
     ).pack(side="right", padx=(0, 8))
     win.bind("<Return>", lambda _e: ok())
     win.bind("<Escape>", lambda _e: cancel())
@@ -529,7 +685,7 @@ def _dark_titlebar(window) -> None:
     try:
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
         for attr in (20, 19):
-            value = ctypes.c_int(1)
+            value = ctypes.c_int(1 if DARK_TITLEBAR else 0)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(
                 hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
             )
@@ -578,9 +734,4 @@ def round_corners(panel: tk.Frame, radius: int = 16, fill: str = PANEL,
 
 
 def _blend(outer: str, inner: str, amount: float) -> str:
-    amount = max(0.0, min(1.0, amount))
-    a = tuple(int(outer[i:i + 2], 16) for i in (1, 3, 5))
-    b = tuple(int(inner[i:i + 2], 16) for i in (1, 3, 5))
-    return "#%02x%02x%02x" % tuple(
-        int(round(x + (y - x) * amount)) for x, y in zip(a, b)
-    )
+    return mix(outer, inner, amount)
