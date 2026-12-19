@@ -28,6 +28,8 @@ from theme import (
     TEXT,
     VIOLET,
 )
+from tkinter import messagebox
+
 from widgets import Button, ask_text
 
 _STATUS_COLORS = {
@@ -57,6 +59,9 @@ class GitPanel(tk.Frame):
         self._after_id = None
         self._pending = 0
         self._change_lines: dict[str, str] = {}
+        self._commit_lines: dict[str, str] = {}
+        self._worktree_lines: dict[str, str] = {}
+        self._diff_rel = ""
 
         self._build()
         self.refresh()
@@ -122,8 +127,15 @@ class GitPanel(tk.Frame):
             cursor="hand2",
         )
         self.diff_back.bind("<Button-1>", lambda _e: self._hide_diff())
+        self.discard_btn = tk.Label(
+            wrap, text="丢弃改动…", font=fonts.k_group, fg=ROSE, bg=PANEL,
+            cursor="hand2",
+        )
+        self.discard_btn.bind("<Button-1>", lambda _e: self._discard_change())
         self.commits = self._text_box(wrap, fonts.k_body, height=7, wrap="word")
         self.commits.grid(row=4, column=0, sticky="nsew", padx=22)
+        self.commits.bind("<Button-1>", self._on_commits_click)
+        self.commits.bind("<Motion>", self._on_commits_motion)
         self.diff_box = self._text_box(wrap, fonts.k_tiny, height=7, wrap="none")
         self.diff_box.tag_configure("add", foreground=TEAL)
         self.diff_box.tag_configure("del", foreground=ROSE)
@@ -145,6 +157,7 @@ class GitPanel(tk.Frame):
         self.btn_web = self._btn(bar, "打开仓库", self._open_web)
         self.btn_editor = self._btn(bar, "编辑器", self._open_editor)
         self.btn_worktree = self._btn(bar, "新建工作树…", self._worktree)
+        self.btn_branch = self._btn(bar, "切换分支…", self._switch_branch)
 
         self.output = tk.Label(
             wrap, text="", font=fonts.k_tiny, fg=DIM, bg=PANEL, anchor="w",
@@ -211,12 +224,129 @@ class GitPanel(tk.Frame):
         self.diff_box.grid(row=4, column=0, sticky="nsew", padx=22)
         self.commits_label.configure(text=f"差异 · {rel}")
         self.diff_back.grid(row=3, column=0, sticky="e", padx=22, pady=(14, 4))
+        self._diff_rel = rel
+        if not result.get("untracked"):
+            self.discard_btn.grid(row=3, column=0, sticky="e", padx=(22, 110), pady=(14, 4))
+        else:
+            self.discard_btn.grid_remove()
 
     def _hide_diff(self) -> None:
+        self._diff_rel = ""
+        self.discard_btn.grid_remove()
         self.diff_box.grid_remove()
         self.commits.grid(row=4, column=0, sticky="nsew", padx=22)
         self.commits_label.configure(text="最近提交")
         self.diff_back.grid_remove()
+
+    def _discard_change(self) -> None:
+        rel = self._diff_rel
+        if not rel or self.busy:
+            return
+        if not messagebox.askyesno(
+            "丢弃改动", f"丢弃「{rel}」的未提交改动？该操作无法撤销。", parent=self,
+        ):
+            return
+        path = self.path
+        self._show_output(f"正在丢弃 {rel}…", MUTED)
+        self._work(lambda: core.git_discard(path, rel), self._after_discard)
+
+    def _after_discard(self, result) -> None:
+        if isinstance(result, Exception):
+            self._show_output(str(result), ROSE)
+        else:
+            ok, out = result
+            self._show_output(out or ("已丢弃改动" if ok else "丢弃失败"), TEAL if ok else ROSE)
+            if ok:
+                core.invalidate_git(self.path)
+                self.app._flash("已丢弃文件改动")
+                self.app._scan()
+        self.refresh()
+
+    def _on_commits_motion(self, event) -> None:
+        line = self.commits.index(f"@{event.x},{event.y}").split(".")[0]
+        over = line in self._commit_lines or line in self._worktree_lines
+        self.commits.configure(cursor="hand2" if over else "arrow")
+
+    def _on_commits_click(self, event) -> None:
+        line = self.commits.index(f"@{event.x},{event.y}").split(".")[0]
+        sha = self._commit_lines.get(line)
+        if sha:
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(sha)
+                self.app._flash(f"已复制 {sha}")
+            except tk.TclError:
+                pass
+            return
+        wt = self._worktree_lines.get(line)
+        if wt:
+            self._remove_worktree(wt)
+
+    def _remove_worktree(self, wt: str) -> None:
+        if self.busy:
+            return
+        if not messagebox.askyesno(
+            "移除工作树", f"移除工作树：\n{wt}\n有未提交改动时会被 git 拒绝。", parent=self,
+        ):
+            return
+        path = self.path
+        self._show_output("正在移除工作树…", MUTED)
+        self._work(lambda: core.git_worktree_remove(path, wt), self._after_remove_worktree)
+
+    def _after_remove_worktree(self, result) -> None:
+        if isinstance(result, Exception):
+            self._show_output(str(result), ROSE)
+        else:
+            ok, out = result
+            self._show_output(out or ("已移除工作树" if ok else "移除失败"), TEAL if ok else ROSE)
+            if ok:
+                core.invalidate_git(self.path)
+                self.app._flash("已移除工作树")
+                self.app._rediscover()
+                self.app._render_all()
+                self.app._scan()
+        self.refresh()
+
+    def _switch_branch(self) -> None:
+        if self.busy or not self.info.is_repo:
+            return
+        path = self.path
+        self._work(lambda: core.git_branches(path), self._pick_branch)
+
+    def _pick_branch(self, result) -> None:
+        if isinstance(result, Exception):
+            self._show_output(str(result), ROSE)
+            return
+        branches = result or []
+        if not branches:
+            self._show_output("没有可切换的分支", ROSE)
+            return
+        current = self.info.branch
+        prompt = "输入要切换的分支名：\n" + "、".join(branches[:12])
+        name = ask_text(self, "切换分支", prompt, self.app.k_body, initial=current or branches[0])
+        if not name or not name.strip():
+            return
+        target = name.strip()
+        if target not in branches:
+            self._show_output(f"分支不存在：{target}", ROSE)
+            return
+        if target == current:
+            return
+        self._show_output(f"正在切换到 {target}…", MUTED)
+        path = self.path
+        self._work(lambda: core.git_checkout(path, target), self._after_checkout)
+
+    def _after_checkout(self, result) -> None:
+        if isinstance(result, Exception):
+            self._show_output(str(result), ROSE)
+        else:
+            ok, out = result
+            self._show_output(out or ("已切换分支" if ok else "切换失败"), TEAL if ok else ROSE)
+            if ok:
+                core.invalidate_git(self.path)
+                self.app._flash("已切换分支")
+                self.app._scan()
+        self.refresh()
 
     def _btn(self, parent, text, command) -> Button:
         btn = Button(
@@ -335,19 +465,29 @@ class GitPanel(tk.Frame):
 
         self.commits.configure(state="normal")
         self.commits.delete("1.0", "end")
+        self._commit_lines = {}
+        self._worktree_lines = {}
+        line = 1
         if commits:
             for sha, when, subject, author in commits:
                 self.commits.insert("end", f"{sha}  ", "accent")
                 self.commits.insert("end", f"{when}  ", "dim")
                 self.commits.insert("end", f"{subject}", "muted")
                 self.commits.insert("end", f"  — {author}\n", "dim")
+                self._commit_lines[str(line)] = sha
+                line += 1
         else:
             self.commits.insert("end", "还没有提交。\n", "dim")
+            line += 1
         if len(worktrees) > 1:
-            self.commits.insert("end", "\n工作树\n", "dim")
+            self.commits.insert("end", "\n工作树（点击可移除）\n", "dim")
+            line += 2
             for wt, branch in worktrees:
                 self.commits.insert("end", f"  {branch or '(detached)':<16}", "violet")
                 self.commits.insert("end", f"{wt}\n", "dim")
+                if core.norm_key(wt) != core.norm_key(self.path):
+                    self._worktree_lines[str(line)] = wt
+                line += 1
         self.commits.mark_set("insert", "1.0")
         self.commits.yview_moveto(0)
         self.commits.configure(state="disabled")
@@ -361,7 +501,8 @@ class GitPanel(tk.Frame):
     def _apply_enabled(self) -> None:
         idle = not self.busy
         repo = self.info.is_repo
-        for btn in (self.btn_fetch, self.btn_pull, self.btn_push, self.btn_worktree):
+        for btn in (self.btn_fetch, self.btn_pull, self.btn_push, self.btn_worktree,
+                    self.btn_branch):
             btn.set_enabled(idle and repo)
         self.btn_refresh.set_enabled(idle)
         self.btn_commit.set_enabled(idle and repo and bool(self.info.dirty))

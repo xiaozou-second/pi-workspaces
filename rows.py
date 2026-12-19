@@ -30,6 +30,7 @@ from theme import (
     SELECTED,
     SEP,
     SPINE,
+    SURFACE,
     AMBER,
     TEAL,
     TEXT,
@@ -43,7 +44,7 @@ from theme import (
 )
 
 
-from widgets import Tooltip
+from widgets import Button, Tooltip
 
 
 def _cfg(widget, **options) -> None:
@@ -852,7 +853,7 @@ class RowsMixin:
         self._cancel_card_grow()
         self._card_target = sessions
         self._cards_source = sessions
-        limit = min(len(sessions), MAX_SESSION_CARDS)
+        limit = min(len(sessions), self._card_limit)
         for index in range(min(len(self._card_pool), limit)):
             self._card_pool[index].set_session(sessions[index])
         for card in self._card_pool[limit:]:
@@ -885,7 +886,7 @@ class RowsMixin:
         self._index_cards(sessions)
 
     def _index_cards(self, sessions: list[core.Session]) -> None:
-        limit = min(len(self._card_pool), len(sessions), MAX_SESSION_CARDS)
+        limit = min(len(self._card_pool), len(sessions), self._card_limit)
         self._session_cards = {
             sessions[index].path: self._card_pool[index]
             for index in range(limit)
@@ -896,7 +897,7 @@ class RowsMixin:
         sessions = self._card_target
         if sessions is None or self._cards_source is not sessions:
             return
-        limit = min(len(sessions), MAX_SESSION_CARDS)
+        limit = min(len(sessions), self._card_limit)
         if len(self._card_pool) >= limit:
             return
         self._build_cards(limit, budget=0.008)
@@ -916,7 +917,7 @@ class RowsMixin:
         """Displayed sessions for the scope and query, cached for card growth."""
         key = (
             ws.key, query, self.scope_mode, id(self.sessions), id(ws.sessions),
-            len(self.favorites), self._content_version,
+            len(self.favorites), self._content_version, self.range_days,
         )
         if key == self._view_key:
             return self._view_list
@@ -927,6 +928,9 @@ class RowsMixin:
             source = [s for s in self.sessions if self._is_favorite(s)]
         else:
             source = ws.sessions
+        if self.range_days:
+            cutoff = time.time() - self.range_days * 86400
+            source = [s for s in source if s.updated >= cutoff]
         if query:
             hits = self._content_hits
             self._view_list = [
@@ -952,8 +956,10 @@ class RowsMixin:
         if self._cards_source is not sessions:
             # Only a new workspace/query/scope starts at the top; a background
             # rescan that returns the same sessions must not move the view.
-            context = (ws.key, query, self.scope_mode)
+            context = (ws.key, query, self.scope_mode, self.range_days)
             same_view = context == getattr(self, "_cards_context", None)
+            if not same_view:
+                self._card_limit = MAX_SESSION_CARDS
             self._sync_session_cards(sessions, reset=not same_view)
             self._cards_key = ws.key
             self._cards_context = context
@@ -1027,3 +1033,33 @@ class RowsMixin:
             self._empty_label.pack(pady=10)
         elif self._empty_label is not None:
             self._empty_label.pack_forget()
+
+        self._render_more_row(len(sessions), limit)
+
+    def _render_more_row(self, total: int, limit: int) -> None:
+        """Footer under the card list when a big workspace is capped."""
+        remaining = total - limit
+        row = getattr(self, "_more_row", None)
+        if remaining <= 0:
+            if row is not None:
+                row.pack_forget()
+            return
+        if row is None:
+            row = tk.Frame(self.session_scroll, bg=PANEL, bd=0, highlightthickness=0)
+            tk.Label(
+                row, text="", bg=PANEL, fg=DIM, font=self.k_small, anchor="w",
+            ).pack(side="left")
+            Button(
+                row, "显示更多", self._show_more_sessions, width=96, height=32,
+                radius=12, font=self.k_small, fill=SURFACE, hover=CARD_HOVER,
+                text_color=MUTED, hover_text_color=TEXT,
+            ).pack(side="right")
+            self._more_row = row
+        row.pack_forget()
+        row.pack(fill="x", padx=(6, 9), pady=(2, 16))
+        row.winfo_children()[0].configure(text=f"还有 {remaining} 条未显示")
+
+    def _show_more_sessions(self) -> None:
+        self._card_limit += MAX_SESSION_CARDS
+        self._cards_source = None
+        self._render_sessions()

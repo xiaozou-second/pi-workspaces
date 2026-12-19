@@ -346,6 +346,9 @@ main{flex:1;min-height:0;overflow-y:auto;padding:6px 14px calc(20px + env(safe-a
 .sheet-item.danger{color:var(--rose)}
 .sheet-item .sic{width:20px;height:20px;flex:none;display:grid;place-items:center;color:var(--muted)}
 .sheet-item .sic svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.stat-box{flex:1;min-width:0;padding:10px 8px;border-radius:12px;background:var(--card2);border:1px solid var(--border);text-align:center}
+.stat-box .v{font-size:17px;font-weight:800}
+.stat-box .k{font-size:11px;color:var(--dim);margin-top:2px}
 .chip-row{display:flex;flex-wrap:wrap;gap:8px;padding:2px}
 .chip-btn{padding:8px 12px;border-radius:11px;background:var(--card2);border:1px solid var(--border);font-size:13px;font-weight:700;color:var(--muted)}
 .chip-btn.on{background:var(--seg-on);border-color:var(--border2);color:var(--text)}
@@ -906,6 +909,10 @@ async function openSettingsSheet() {
       sheetItem(body, { label: "设置 PIN 锁", icon: SVG.lock, onClick: () => openSheet((b2) => sheetInput(b2, { title: "设置 PIN（4-8 位数字）", type: "password", numeric: true, placeholder: "PIN" }, setPin)) });
     }
     sheetItem(body, { label: "轮换访问令牌", icon: SVG.key, onClick: rotateToken });
+    sheetTitle(body, "维护");
+    sheetItem(body, { label: "使用统计", icon: SVG.chart, onClick: openStatsSheet });
+    sheetItem(body, { label: "清理老会话…", icon: SVG.trash, onClick: openCleanSheet });
+    sheetItem(body, { label: "已归档会话…", icon: SVG.folder, onClick: openArchiveSheet });
     sheetTitle(body, "其它");
     sheetItem(body, { label: "刷新会话列表", icon: SVG.refresh, onClick: () => loadWorkspaces() });
     sheetItem(body, { label: "退出登录", icon: SVG.unlock, danger: true, onClick: () => { token = ""; store.token = ""; store.pinToken = ""; closeSheet(); showLogin(); } });
@@ -963,6 +970,91 @@ async function openSessionPreview(s) {
 }
 function workspaceOf(s) {
   return workspaces.find((w) => w.key === (s.cwd || "").toLowerCase()) || { key: s.cwd, path: s.cwd, name: shortPath(s.cwd) };
+}
+async function openStatsSheet() {
+  let data;
+  try { data = await api("/api/stats"); } catch (e) { toast(e.message); return; }
+  openSheet((body) => {
+    sheetBar(body, "使用统计", () => openSettingsSheet());
+    const grid = el("div", "ws-actions");
+    for (const [value, label] of [
+      [data.workspaces, "工作区"], [data.sessions, "对话"],
+      [data.messages, "消息"], [fmtSize(data.size), "占用"],
+    ]) {
+      const box = el("div", "stat-box");
+      box.appendChild(el("div", "v", String(value)));
+      box.appendChild(el("div", "k", label));
+      grid.appendChild(box);
+    }
+    body.appendChild(grid);
+    sheetTitle(body, "最近 7 天");
+    const week = (data.days || []).map((d) => `${d[1]} ${d[0]}: ${d[2]}`).join(" · ");
+    body.appendChild(el("div", "muted-note", week || "—"));
+    sheetTitle(body, "常用模型");
+    for (const [name, count] of data.models || []) {
+      body.appendChild(el("div", "muted-note", `${name} · ${count}`));
+    }
+    sheetTitle(body, "工作区排行");
+    for (const [name, count] of data.per_ws || []) {
+      body.appendChild(el("div", "muted-note", `${name} · ${count}`));
+    }
+  }, true);
+}
+async function openCleanSheet() {
+  let arch;
+  try { arch = await api("/api/archive"); } catch (e) { toast(e.message); return; }
+  openSheet((body) => {
+    sheetBar(body, "清理老会话", () => openSettingsSheet());
+    body.appendChild(el("div", "muted-note", `归档目录：${arch.count} 个会话 · ${fmtSize(arch.size)}`));
+    body.appendChild(el("div", "muted-note", "正在运行的 pi 会话会被跳过；归档可随时恢复。"));
+    sheetItem(body, {
+      label: "归档 30 天前未活动的会话", icon: SVG.folder,
+      onClick: async () => {
+        try {
+          const res = await api("/api/clean", { method: "POST", body: JSON.stringify({ days: 30, mode: "archive" }) });
+          toast(`已归档 ${res.done} 个会话`); loadWorkspaces(); openCleanSheet();
+        } catch (e) { toast(e.message); }
+      },
+    });
+    sheetItem(body, {
+      label: "清理到回收站…", icon: SVG.trash, danger: true,
+      onClick: () => openSheet((b2) => sheetInput(b2, { title: "把超过多少天的会话送入回收站", placeholder: "30", numeric: true, value: "30" }, async (days) => {
+        try {
+          const res = await api("/api/clean", { method: "POST", body: JSON.stringify({ days: Number(days), mode: "trash" }) });
+          toast(`已清理 ${res.done} 个会话`); loadWorkspaces();
+        } catch (e) { toast(e.message); }
+      })),
+    });
+    sheetItem(body, { label: `查看已归档（${arch.count}）`, icon: SVG.folder, onClick: openArchiveSheet });
+  }, true);
+}
+async function openArchiveSheet() {
+  let data;
+  try { data = await api("/api/archive"); } catch (e) { toast(e.message); return; }
+  openSheet((body) => {
+    sheetBar(body, "已归档会话", () => openCleanSheet());
+    if (!data.sessions.length) { body.appendChild(el("div", "empty", "归档目录为空")); return; }
+    body.appendChild(el("div", "muted-note", `共 ${data.count} 个 · ${fmtSize(data.size)}`));
+    for (const item of data.sessions) {
+      sheetItem(body, {
+        label: item.title, sub: fmtTime(item.updated), icon: SVG.file, keepOpen: true,
+        onClick: async () => {
+          try {
+            await api("/api/archive/restore", { method: "POST", body: JSON.stringify({ path: item.path }) });
+            toast("已恢复"); loadWorkspaces(); openArchiveSheet();
+          } catch (e) { toast(e.message); }
+        },
+      });
+    }
+    const all = el("button", "pill-btn primary wide", "全部恢复");
+    all.onclick = async () => {
+      try {
+        const res = await api("/api/archive/restore-all", { method: "POST", body: "{}" });
+        toast(`已恢复 ${res.restored} 个会话`); loadWorkspaces(); openArchiveSheet();
+      } catch (e) { toast(e.message); }
+    };
+    body.appendChild(all);
+  }, true);
 }
 function openSessionMenu(ws, s) {
   openSheet((body) => {

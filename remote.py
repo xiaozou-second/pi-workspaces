@@ -588,6 +588,48 @@ class RemoteServer:
             core.save_state(state)
         return {"ok": True, "path": out}
 
+    def stats(self) -> dict:
+        sessions = core.scan_sessions()
+        state = core.load_state()
+        workspaces, _added = core.discover_workspaces(state, sessions)
+        return core.stats_summary(sessions, workspaces)
+
+    def archive_list(self) -> dict:
+        items = core.list_archived_sessions()
+        return {
+            "sessions": [
+                {
+                    "path": item.path,
+                    "title": item.title,
+                    "updated": item.updated,
+                    "size": item.size,
+                    "cwd": item.cwd,
+                }
+                for item in items
+            ],
+            "count": len(items),
+            "size": sum(item.size for item in items),
+        }
+
+    def archive_restore(self, path_str: str) -> dict:
+        target = core.restore_archived(path_str)
+        return {"ok": True, "path": target}
+
+    def archive_delete(self, path_str: str) -> dict:
+        core.delete_archived(path_str)
+        return {"ok": True}
+
+    def clean(self, days, mode: str) -> dict:
+        try:
+            days_value = int(days)
+        except (TypeError, ValueError):
+            raise ValueError("天数无效")
+        if not 1 <= days_value <= 3650:
+            raise ValueError("天数需在 1-3650 之间")
+        if mode not in ("archive", "trash"):
+            raise ValueError("未知清理模式")
+        return core.auto_clean(days_value, mode)
+
     def open_target(self, path_str: str, target: str) -> dict:
         """Open the workspace on the computer: editor, terminal or file manager."""
         root = self.workspace_root(path_str)
@@ -989,6 +1031,12 @@ class _Handler(BaseHTTPRequestHandler):
             rel = (query.get("file") or [""])[0]
             self._json(200, self.remote.git_diff(path_str, rel))
             return
+        if path == "/api/stats":
+            self._json(200, self.remote.stats())
+            return
+        if path == "/api/archive":
+            self._json(200, self.remote.archive_list())
+            return
         if path == "/api/git/log":
             path_str = (query.get("path") or [""])[0]
             self.remote.workspace_root(path_str)
@@ -1114,6 +1162,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, remote.git_worktree(
                 str(data.get("path") or ""), str(data.get("branch") or "")
             ))
+            return
+        if path == "/api/archive/restore":
+            self._json(200, remote.archive_restore(str(data.get("path") or "")))
+            return
+        if path == "/api/archive/restore-all":
+            self._json(200, core.restore_all_archived())
+            return
+        if path == "/api/archive/delete":
+            self._json(200, remote.archive_delete(str(data.get("path") or "")))
+            return
+        if path == "/api/clean":
+            self._json(200, remote.clean(data.get("days"), str(data.get("mode") or "archive")))
             return
         if path == "/api/open":
             self._json(200, remote.open_target(

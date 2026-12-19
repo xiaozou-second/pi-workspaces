@@ -236,6 +236,41 @@ try:
     except FileNotFoundError:
         pass  # git missing: skip
 
+    # ---------- stats / archive / clean ----------
+    code, data = call("/api/stats")
+    assert code == 200 and {"workspaces", "sessions", "days", "models"} <= set(data), data
+    old_file = Path(core.AGENT_DIR) / "sessions" / "old.jsonl"
+    old_file.write_text(
+        json.dumps({"type": "session", "id": "old", "cwd": str(workdir), "timestamp": "2026-01-01T00:00:00Z"}) + "\n"
+        + json.dumps({"type": "message", "message": {"role": "user", "content": "老问题"}}) + "\n",
+        encoding="utf-8",
+    )
+    old_session = core.Session(
+        path=str(old_file), id="old", cwd=str(workdir), title="老对话", name="",
+        model="", created=0, updated=time.time() - 60 * 86400, messages=1,
+        size=old_file.stat().st_size,
+    )
+    saved_scan = core.scan_sessions
+    core.scan_sessions = lambda *a, **k: [old_session]
+    try:
+        code, data = call("/api/clean", "POST", {"days": 30, "mode": "archive"})
+        assert code == 200 and data["done"] == 1, data
+        assert not old_file.exists()
+        code, data = call("/api/archive")
+        assert code == 200 and data["count"] == 1, data
+        assert data["sessions"][0]["title"] == "老问题"
+        archived_path = data["sessions"][0]["path"]
+        code, data = call("/api/archive/restore", "POST", {"path": archived_path})
+        assert code == 200 and old_file.exists(), data
+        call("/api/clean", "POST", {"days": 30, "mode": "archive"})
+        code, data = call("/api/archive/restore-all", "POST", {})
+        assert code == 200 and data["restored"] == 1, data
+        assert old_file.exists()
+        assert call("/api/clean", "POST", {"days": 30, "mode": "weird"})[0] == 400
+        assert call("/api/clean", "POST", {"days": 0, "mode": "archive"})[0] == 400
+    finally:
+        core.scan_sessions = saved_scan
+
     # ---------- PWA assets ----------
     with urllib.request.urlopen(base + "/manifest.webmanifest", timeout=5) as res:
         manifest = json.loads(res.read().decode())

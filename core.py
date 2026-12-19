@@ -20,7 +20,7 @@ from functools import cached_property
 from pathlib import Path
 
 APP_NAME = "Pi Workspaces"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 IS_WIN = sys.platform.startswith("win")
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
@@ -201,6 +201,20 @@ def short_path(path: str, limit: int = 46) -> str:
     return f"{path[:keep]}…{path[-keep:]}"
 
 
+_TAG_PAIR = re.compile(r"<([a-zA-Z][\w-]{0,40})[^>]{0,200}>.*?</\1>", re.S)
+
+
+def clean_title(text: str) -> str:
+    """Strip prompt noise (image markers, wrapper tags) for use as a title."""
+    cleaned = _TAG_PAIR.sub(" ", text or "")
+    cleaned = re.sub(r"\[#image \d+\]", " ", cleaned)
+    cleaned = re.sub(r"Attached image paths:.*", " ", cleaned, flags=re.S)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return "[图片]" if "image" in (text or "").lower() else ""
+    return cleaned
+
+
 def extract_user_text(message: dict) -> str | None:
     content = message.get("content")
     text = ""
@@ -331,7 +345,7 @@ def parse_session(path: Path, st: os.stat_result) -> dict | None:
                         pass
             pos = nxt
 
-        title = name or first_text or "未命名对话"
+        title = name or clean_title(first_text or "") or "未命名对话"
         title = re.sub(r"\s+", " ", title).strip()
         if len(title) > 96:
             title = title[:95] + "…"
@@ -409,12 +423,18 @@ def _session_files(sessions_dir: Path):
                     yield Path(entry.path), st
 
 
+_CACHE_VERSION = 2
+
+
 def _scan_cache() -> dict:
     """Parsed session cache, kept in memory so scans skip re-reading the file."""
     global _SCAN_CACHE
     if _SCAN_CACHE is None:
         raw = load_json(CACHE_PATH, {})
-        _SCAN_CACHE = raw if isinstance(raw, dict) else {}
+        if not isinstance(raw, dict) or raw.pop("__version", None) != _CACHE_VERSION:
+            # Older cache entries may carry titles parsed with stale rules.
+            raw = {}
+        _SCAN_CACHE = raw
     return _SCAN_CACHE
 
 
@@ -447,7 +467,7 @@ def scan_sessions(agent_dir: Path = AGENT_DIR, use_cache: bool = True) -> list[S
         except TypeError:
             continue
     if use_cache and fresh != cache:
-        save_json(CACHE_PATH, fresh, pretty=False)
+        save_json(CACHE_PATH, {**fresh, "__version": _CACHE_VERSION}, pretty=False)
         _SCAN_CACHE = fresh
     result.sort(key=lambda s: s.updated, reverse=True)
     return result
@@ -1213,6 +1233,55 @@ def open_path(path: str | Path) -> None:
     )
 
 
+def autostart_entry() -> Path | None:
+    """Where the login autostart entry lives on this platform."""
+    if IS_WIN:
+        appdata = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        return appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Pi Workspaces.lnk"
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return config / "autostart" / "pi-workspaces.desktop"
+
+
+def autostart_enabled() -> bool:
+    entry = autostart_entry()
+    return bool(entry and entry.exists())
+
+
+def set_autostart(enabled: bool, app_path: Path, icon: str | None) -> None:
+    """Create or remove the login autostart entry for the launcher."""
+    entry = autostart_entry()
+    if entry is None:
+        raise RuntimeError("无法定位自启动目录")
+    if not enabled:
+        try:
+            entry.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    if IS_WIN:
+        python = Path(sys.executable)
+        pythonw = python.with_name("pythonw.exe")
+        target = str(pythonw if pythonw.exists() else python)
+        create_shortcut(
+            target, f'"{app_path}"', str(app_path.parent), "Pi Workspaces",
+            icon, folder=entry.parent,
+        )
+        return
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, str(app_path)]
+    icon_line = f"Icon={icon}\n" if icon else ""
+    body = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Pi Workspaces\n"
+        f"Exec={' '.join(desktop_quote(part) for part in argv)}\n"
+        f"Path={app_path.parent}\n"
+        f"{icon_line}"
+        "X-GNOME-Autostart-enabled=true\n"
+    )
+    entry.write_text(body, encoding="utf-8")
+
+
 def open_url(url: str) -> None:
     """Open an http(s) URL in the default browser."""
     import webbrowser
@@ -1514,255 +1583,30 @@ def pi_process_stats() -> tuple[int, float] | None:
     return pi_runtime()[0]
 
 
-# ------------------------------------------------------------------ git
-
-_GIT_PATH: str | None = None
-
-
-def git_path() -> str | None:
-    global _GIT_PATH
-    if _GIT_PATH is None:
-        _GIT_PATH = shutil.which("git") or shutil.which("git.exe") or ""
-    return _GIT_PATH or None
-
-
-def _git_run(cwd: str, args: list[str], timeout: float = 8.0) -> tuple[int, str]:
-    git = git_path()
-    if not git:
-        return 127, "未找到 git"
-    try:
-        proc = subprocess.run(
-            [git, "-C", cwd, *args],
-            capture_output=True, timeout=timeout, text=True,
-            encoding="utf-8", errors="replace", creationflags=CREATE_NO_WINDOW,
-        )
-        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-    except subprocess.TimeoutExpired:
-        return 124, "git 超时"
-    except OSError as exc:
-        return 126, str(exc)
-
-
-@dataclass
-class GitInfo:
-    is_repo: bool = False
-    branch: str = ""
-    dirty: int = 0
-    ahead: int = 0
-    behind: int = 0
-    detached: bool = False
-
-    @property
-    def label(self) -> str:
-        if not self.is_repo:
-            return ""
-        name = self.branch or ("detached" if self.detached else "git")
-        extra = f" ±{self.dirty}" if self.dirty else ""
-        return f"{name}{extra}"
-
-
-def git_info(path: str) -> GitInfo:
-    """Branch, dirty count and tracking drift from one `git status -b` call."""
-    code, out = _git_run(path, ["status", "--porcelain=v1", "-b", "--untracked-files=normal"], 4.0)
-    if code != 0 or not out:
-        return GitInfo()
-    info = GitInfo(is_repo=True)
-    lines = out.splitlines()
-    if lines and lines[0].startswith("## "):
-        branch, ahead, behind, detached = parse_git_branch_line(lines[0][3:].strip())
-        info.branch, info.ahead, info.behind, info.detached = branch, ahead, behind, detached
-        lines = lines[1:]
-    info.dirty = sum(1 for line in lines if line.strip())
-    return info
-
-
-_GIT_CACHE: dict[str, tuple[float, GitInfo]] = {}
-
-
-def git_info_many(paths, max_age: float = 0.0) -> dict[str, GitInfo]:
-    """Git status for several paths; `max_age` reuses recent results.
-
-    Watch-triggered rescans fire every few seconds while pi writes a session,
-    and spawning `git status` per workspace each time is pure overhead.
-    """
-    now = time.time()
-    result: dict[str, GitInfo] = {}
-    for path in paths:
-        if not path:
-            continue
-        key = norm_key(path)
-        cached = _GIT_CACHE.get(key)
-        if cached is not None and max_age > 0 and now - cached[0] <= max_age:
-            result[key] = cached[1]
-            continue
-        info = git_info(path)
-        _GIT_CACHE[key] = (now, info)
-        result[key] = info
-    return result
-
-
-def invalidate_git(path: str | None = None) -> None:
-    if path is None:
-        _GIT_CACHE.clear()
-    else:
-        _GIT_CACHE.pop(norm_key(path), None)
-
-
-def parse_git_branch_line(head: str) -> tuple[str, int, int, bool]:
-    """Split `main...origin/main [ahead 1, behind 2]` into parts."""
-    detached = head.startswith("HEAD")
-    name = "" if detached else head.split("...")[0].strip()
-    if name.startswith("No commits yet on "):
-        name = name[len("No commits yet on "):]
-    ahead = behind = 0
-    match = re.search(r"ahead (\d+)", head)
-    if match:
-        ahead = int(match.group(1))
-    match = re.search(r"behind (\d+)", head)
-    if match:
-        behind = int(match.group(1))
-    return name, ahead, behind, detached
-
-
-def git_changes(path: str) -> list[tuple[str, str]]:
-    code, out = _git_run(path, ["status", "--porcelain=v1", "--untracked-files=normal"], 6.0)
-    if code != 0:
-        return []
-    rows: list[tuple[str, str]] = []
-    for line in out.splitlines():
-        if len(line) < 4:
-            continue
-        status = line[:2].strip() or "?"
-        name = line[3:].strip()
-        if " -> " in name:
-            name = name.split(" -> ", 1)[1]
-        rows.append((status, name))
-    return rows
-
-
-def git_diff(path: str, rel: str, limit: int = 200_000) -> dict:
-    """Unified diff for one file (staged or unstaged); untracked files show content."""
-    target = Path(path) / rel
-    flags = [git_path() or "git", "-C", path]
-    best = ""
-    for extra in ([], ["--cached"]):
-        code, out = _git_run(path, ["diff", "--no-color", *extra, "--", rel], 15.0)
-        if code == 0 and out.strip():
-            best = out
-            break
-    if not best:
-        if target.is_file():
-            try:
-                text = target.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                text = ""
-            return {"diff": ("（新文件 / 无差异）\n" + text)[:limit], "untracked": True}
-        return {"diff": "", "untracked": False}
-    return {"diff": best[:limit], "untracked": False}
-
-
-def git_log(path: str, limit: int = 12) -> list[tuple[str, str, str, str]]:
-    """Recent commits as (short sha, date, subject, author)."""
-    code, out = _git_run(
-        path,
-        ["log", f"-n{int(limit)}", "--date=short", "--pretty=format:%h%x1f%ad%x1f%s%x1f%an"],
-        6.0,
-    )
-    if code != 0:
-        return []
-    rows = []
-    for line in out.splitlines():
-        parts = line.split("\x1f")
-        if len(parts) == 4:
-            rows.append((parts[0], parts[1], parts[2], parts[3]))
-    return rows
-
-
-def git_remote_url(path: str) -> str:
-    code, out = _git_run(path, ["remote", "get-url", "origin"], 4.0)
-    return out.strip().splitlines()[0].strip() if code == 0 and out.strip() else ""
-
-
-def remote_web_url(remote: str) -> str:
-    """Turn a git remote (ssh or https) into a browsable https URL."""
-    remote = (remote or "").strip()
-    if not remote:
-        return ""
-    had_scheme = "://" in remote
-    if had_scheme:
-        rest = remote.split("://", 1)[1]
-        host_part, _, path = rest.split("@")[-1].partition("/")
-        host = host_part.split(":")[0]
-    else:
-        host_part, _, path = remote.partition(":")
-        host = host_part.split("@")[-1]
-    path = path.strip("/")
-    if path.endswith(".git"):
-        path = path[:-4]
-    if not host or "." not in host or not path:
-        return ""
-    return f"https://{host}/{path}"
-
-
-def git_action(path: str, action: str) -> tuple[bool, str]:
-    commands = {
-        "fetch": ["fetch", "--all", "--prune"],
-        "pull": ["pull", "--ff-only"],
-        "push": ["push"],
-        "init": ["init"],
-    }
-    args = commands.get(action)
-    if args is None:
-        return False, f"未知操作：{action}"
-    code, out = _git_run(path, args, 60.0)
-    return code == 0, out.strip()
-
-
-def git_commit(path: str, message: str) -> tuple[bool, str]:
-    if not message.strip():
-        return False, "提交说明不能为空"
-    code, out = _git_run(path, ["add", "-A"], 20.0)
-    if code != 0:
-        return False, out.strip()
-    code, out = _git_run(path, ["commit", "-m", message.strip()], 60.0)
-    return code == 0, out.strip()
-
-
-def git_worktrees(path: str) -> list[tuple[str, str]]:
-    """(worktree path, branch) pairs from `git worktree list --porcelain`."""
-    code, out = _git_run(path, ["worktree", "list", "--porcelain"], 6.0)
-    if code != 0:
-        return []
-    result: list[tuple[str, str]] = []
-    current, branch = "", ""
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            if current:
-                result.append((current, branch))
-            current, branch = line[9:].strip(), ""
-        elif line.startswith("branch "):
-            branch = line[7:].strip().replace("refs/heads/", "")
-        elif not line.strip():
-            if current:
-                result.append((current, branch))
-            current, branch = "", ""
-    if current:
-        result.append((current, branch))
-    return result
-
-
-def git_worktree_add(path: str, branch: str, base: str = "HEAD") -> tuple[bool, str]:
-    """Create `<repo>@<branch>` next to the repo and check out a new branch."""
-    branch = branch.strip()
-    if not branch or any(ch in branch for ch in " \t~^:?*[\\/.."):
-        return False, "分支名不合法"
-    target = Path(path).parent / f"{Path(path).name}@{branch}"
-    if target.exists():
-        return False, f"目录已存在：{target}"
-    code, out = _git_run(path, ["worktree", "add", "-b", branch, str(target), base], 60.0)
-    if code != 0:
-        return False, out.strip()
-    return True, str(target)
+# Git helpers live in gitcore.py; re-exported so callers keep using core.
+from gitcore import (  # noqa: F401
+    GitInfo,
+    git_path,
+    git_info,
+    git_info_many,
+    invalidate_git,
+    parse_git_branch_line,
+    git_changes,
+    git_diff,
+    git_log,
+    git_remote_url,
+    remote_web_url,
+    git_action,
+    git_commit,
+    git_worktrees,
+    git_branches,
+    git_checkout,
+    git_discard,
+    git_worktree_remove,
+    git_worktree_add,
+    _GIT_CACHE,
+    _git_run,
+)
 
 
 # ----------------------------------------------------------------- editor
@@ -2004,25 +1848,29 @@ def _snippet(text: str, needle: str, width: int = 34) -> str:
     return f"{head}{flat[start:end]}{tail}"
 
 
-def search_content(query: str, sessions, limit: int = 60,
-                   max_bytes: int = 64 * 1024 * 1024) -> dict[str, str]:
-    """Full-text scan of session files -> {path: snippet} for content hits.
+def search_content_ex(query: str, sessions, limit: int = 60,
+                      max_bytes: int = 64 * 1024 * 1024) -> tuple[dict[str, str], bool]:
+    """Like `search_content` but also reports whether the scan was complete.
 
-    Runs on a worker thread; stops after `limit` hits or `max_bytes` read.
+    A complete result lets the caller narrow a longer query to the files that
+    already hit instead of rescanning everything.
     """
     needle = query.strip().lower()
     if len(needle) < 2:
-        return {}
+        return {}, False
     hits: dict[str, str] = {}
     budget = max_bytes
+    complete = True
     for session in sessions:
         if len(hits) >= limit or budget <= 0:
+            complete = False
             break
         try:
             size = os.path.getsize(session.path)
         except OSError:
             continue
         if size > budget:
+            complete = False
             continue
         budget -= size
         try:
@@ -2046,7 +1894,44 @@ def search_content(query: str, sessions, limit: int = 60,
                         break
         except OSError:
             continue
+    return hits, complete
+
+
+def search_content(query: str, sessions, limit: int = 60,
+                   max_bytes: int = 64 * 1024 * 1024) -> dict[str, str]:
+    """Full-text scan of session files -> {path: snippet} for content hits."""
+    hits, _complete = search_content_ex(query, sessions, limit, max_bytes)
     return hits
+
+
+def stats_summary(sessions, workspaces) -> dict:
+    """Totals, 7-day activity, top models and workspace ranking."""
+    from collections import Counter
+    from datetime import date, timedelta
+
+    total_messages = sum(s.messages for s in sessions)
+    total_size = sum(s.size for s in sessions)
+    today = date.today()
+    weekdays = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    days = []
+    for offset in range(6, -1, -1):
+        day = today - timedelta(days=offset)
+        count = sum(1 for s in sessions if date.fromtimestamp(s.updated) == day)
+        days.append([f"{day.month}/{day.day}", weekdays[day.weekday()], count])
+    models = Counter((s.model or "未知") for s in sessions)
+    names = {ws.key: ws.name for ws in workspaces}
+    per_ws = Counter(names.get(s.key) or base_name(s.cwd) for s in sessions)
+    return {
+        "workspaces": len(workspaces),
+        "sessions": len(sessions),
+        "messages": total_messages,
+        "size": total_size,
+        "days": days,
+        "models": models.most_common(5),
+        "per_ws": per_ws.most_common(8),
+        "oldest": min((s.updated for s in sessions), default=0.0),
+        "newest": max((s.updated for s in sessions), default=0.0),
+    }
 
 
 # ------------------------------------------------------ archive & cleanup
@@ -2094,7 +1979,19 @@ def archive_session(path: str) -> str:
     if target.exists():
         raise FileExistsError(f"归档中已存在同名会话：{target.name}")
     shutil.move(str(src), str(target))
+    _prune_empty_parents(src.parent, root)
     return str(target)
+
+
+def _prune_empty_parents(folder: Path, stop: Path) -> None:
+    """Remove now-empty session folders up to (not including) `stop`."""
+    current = folder
+    while current != stop and stop in current.parents:
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
 
 
 def restore_archived(path: str) -> str:
@@ -2112,7 +2009,32 @@ def restore_archived(path: str) -> str:
     if target.exists():
         raise FileExistsError("原位置已存在同名会话")
     shutil.move(str(src), str(target))
+    _prune_empty_parents(src.parent, root)
     return str(target)
+
+
+def restorable_archived() -> list[Session]:
+    """Archived sessions (alias kept for UI symmetry)."""
+    return list_archived_sessions()
+
+
+def restore_all_archived() -> dict:
+    """Move every archived session back; skips entries that would clash."""
+    restored = 0
+    failed = 0
+    for item in list_archived_sessions():
+        try:
+            restore_archived(item.path)
+            restored += 1
+        except Exception:
+            failed += 1
+    return {"restored": restored, "failed": failed}
+
+
+def archived_stats() -> dict:
+    """Count and total bytes currently sitting in the archive."""
+    items = list_archived_sessions()
+    return {"count": len(items), "size": sum(item.size for item in items)}
 
 
 def list_archived_sessions() -> list[Session]:

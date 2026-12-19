@@ -111,6 +111,10 @@ class CleanupDialog(tk.Toplevel):
             fg=MUTED, bg=PANEL, anchor="w", justify="left", wraplength=470,
         )
         self.preview.pack(anchor="w", pady=(16, 0))
+        self.archive_info = tk.Label(
+            body, text="", font=app.k_tiny, fg=DIM, bg=PANEL, anchor="w",
+        )
+        self.archive_info.pack(anchor="w", pady=(8, 0))
 
         bar = tk.Frame(body, bg=PANEL, bd=0, highlightthickness=0)
         bar.pack(fill="x", pady=(16, 0))
@@ -141,7 +145,14 @@ class CleanupDialog(tk.Toplevel):
         pw, ph = app.winfo_width(), app.winfo_height()
         w, h = self.winfo_reqwidth(), self.winfo_reqheight()
         self.geometry(f"+{max(0, px + (pw - w) // 2)}+{max(0, py + (ph - h) // 3)}")
+        self._refresh_archive_info()
         self.run_preview()
+
+    def _refresh_archive_info(self) -> None:
+        stats = core.archived_stats()
+        self.archive_info.configure(
+            text=f"归档目录：{stats['count']} 个会话 · {stats['size'] / 1024 / 1024:.1f} MB"
+        )
 
     # ---------------------------------------------------------------- ui bits
 
@@ -287,6 +298,11 @@ class ArchiveDialog(tk.Toplevel):
             text_color=ACCENT_DARK,
         ).pack(side="left")
         Button(
+            bar, "全部恢复", self._restore_all, width=96, height=34,
+            radius=12, font=app.k_small, fill=SURFACE, hover=CARD,
+            text_color=MUTED, hover_text_color=TEXT,
+        ).pack(side="left", padx=(8, 0))
+        Button(
             bar, "删除所选（回收站）", self._delete_selected, width=164, height=34,
             radius=12, font=app.k_small, fill=SURFACE, hover=CARD,
             text_color=ROSE, hover_text_color=ROSE,
@@ -334,7 +350,8 @@ class ArchiveDialog(tk.Toplevel):
             size = item.size / 1024
             when = core.pretty_date(item.updated)
             self.listbox.insert("end", f"  {when}   {item.title}   ({size:.0f} KB)")
-        self.hint.configure(text=f"共 {len(items)} 个归档会话")
+        total = sum(item.size for item in items) / 1024 / 1024
+        self.hint.configure(text=f"共 {len(items)} 个归档会话 · {total:.1f} MB")
 
     def _selected(self, confirm: bool = False):
         picked = self.listbox.curselection()
@@ -358,6 +375,18 @@ class ArchiveDialog(tk.Toplevel):
             messagebox.showerror("恢复失败", str(exc), parent=self)
             return
         self.app._flash("已恢复会话")
+        self.app._scan(fresh=True)
+        self.reload()
+
+    def _restore_all(self) -> None:
+        if not self.items:
+            return
+        if len(self.items) > 3 and not messagebox.askyesno(
+            "全部恢复", f"把 {len(self.items)} 个归档会话全部恢复？", parent=self
+        ):
+            return
+        report = core.restore_all_archived()
+        self.app._flash(f"已恢复 {report['restored']} 个会话")
         self.app._scan(fresh=True)
         self.reload()
 

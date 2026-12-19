@@ -6,8 +6,6 @@ import queue
 import threading
 import time
 import tkinter as tk
-from collections import Counter
-from datetime import date, timedelta
 
 import core
 from theme import (
@@ -34,36 +32,8 @@ _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日
 
 
 def build_stats(sessions, workspaces) -> dict:
-    """Aggregate numbers on a worker thread; only cheap in-memory sums."""
-    total_messages = sum(s.messages for s in sessions)
-    total_size = sum(s.size for s in sessions)
-    today = date.today()
-    days = []
-    for offset in range(6, -1, -1):
-        day = today - timedelta(days=offset)
-        count = sum(
-            1 for s in sessions
-            if date.fromtimestamp(s.updated) == day
-        )
-        days.append((f"{day.month}/{day.day}", _WEEKDAYS[day.weekday()], count))
-    models = Counter((s.model or "未知") for s in sessions)
-    names = {ws.key: ws.name for ws in workspaces}
-    per_ws = Counter(
-        names.get(s.key) or core.base_name(s.cwd) for s in sessions
-    )
-    oldest = min((s.updated for s in sessions), default=0.0)
-    newest = max((s.updated for s in sessions), default=0.0)
-    return {
-        "workspaces": len(workspaces),
-        "sessions": len(sessions),
-        "messages": total_messages,
-        "size": total_size,
-        "days": days,
-        "models": models.most_common(5),
-        "per_ws": per_ws.most_common(8),
-        "oldest": oldest,
-        "newest": newest,
-    }
+    """Delegates to core so the remote server can produce the same numbers."""
+    return core.stats_summary(sessions, workspaces)
 
 
 class StatsPanel(tk.Frame):

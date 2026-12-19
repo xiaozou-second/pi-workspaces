@@ -3,10 +3,27 @@
 from __future__ import annotations
 
 import tkinter as tk
+from pathlib import Path
 
 import core
-from theme import BG, BORDER, CARD, DIM, PANEL, PILL_BORDER, SELECTED, TEXT
-from widgets import SearchEntry
+from theme import (
+    ACCENT,
+    ACCENT_DARK,
+    BG,
+    BORDER,
+    CARD,
+    CHIP,
+    DIM,
+    GRAD_A,
+    GRAD_B,
+    MUTED,
+    PANEL,
+    PILL_BORDER,
+    SELECTED,
+    SURFACE,
+    TEXT,
+)
+from widgets import Button, SearchEntry
 
 
 class QuickSwitch(tk.Frame):
@@ -83,9 +100,11 @@ class QuickSwitch(tk.Frame):
 
         return [
             ("新建对话", app._new_chat_selected),
+            ("预览当前对话", app._preview_selected),
             ("Git 管理", app._open_git),
             ("使用统计", lambda: app._goto_view("统计")),
-            ("刷新会话", app._scan),
+            ("切换时间范围", app._cycle_range),
+            ("刷新会话", lambda: app._scan(fresh=True)),
             ("添加工作区", app._add_workspace),
             ("在编辑器中打开", app._open_editor),
             ("在终端中打开", app._open_terminal),
@@ -150,4 +169,99 @@ class QuickSwitch(tk.Frame):
             obj[1]()
         else:
             self.app._open_session(obj)
+        return "break"
+
+
+class PreviewOverlay(tk.Frame):
+    """Space-key preview card: first prompt, last line, touched files."""
+
+    def __init__(self, app, session) -> None:
+        super().__init__(app, bg=BG, bd=0, highlightthickness=0)
+        self.app = app
+        self.session = session
+        self.takefocus = 1
+        self.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self.lift()
+        self.bind("<Button-1>", lambda _e: self._close())
+        for key in ("<Escape>", "<space>", "<Return>"):
+            self.bind(key, lambda _e: (self._close(), "break")[1])
+
+        shell = tk.Frame(self, bg=PILL_BORDER, bd=0, highlightthickness=0)
+        shell.place(relx=0.5, y=70, anchor="n", width=620)
+        card = tk.Frame(shell, bg=PANEL, bd=0, highlightthickness=0)
+        card.pack(fill="both", expand=True, padx=1, pady=1)
+        card.bind("<Button-1>", lambda _e: "break")
+
+        inner = tk.Frame(card, bg=PANEL, bd=0, highlightthickness=0)
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+        title = app._session_title(session)
+        tk.Label(
+            inner, text=title, font=app.k_h2, fg=TEXT, bg=PANEL, anchor="w",
+            justify="left", wraplength=560,
+        ).pack(anchor="w")
+        where = app.by_key.get(session.key)
+        ws_name = where.name if where else core.base_name(session.cwd)
+        meta = " · ".join(part for part in (
+            ws_name,
+            core.pretty_time(session.updated),
+            f"{session.messages} 条",
+            session.model or "",
+        ) if part)
+        tk.Label(
+            inner, text=meta, font=app.k_tiny, fg=DIM, bg=PANEL, anchor="w",
+        ).pack(anchor="w", pady=(3, 10))
+
+        intro = {}
+        try:
+            intro = core.session_intro(session.path)
+        except Exception:
+            intro = {}
+        sections = (
+            ("首条提问", intro.get("first") or "—"),
+            ("最近", intro.get("last") or "—"),
+        )
+        for label, body in sections:
+            tk.Label(
+                inner, text=label, font=app.k_group, fg=DIM, bg=PANEL, anchor="w",
+            ).pack(anchor="w", pady=(8, 3))
+            box = tk.Label(
+                inner, text=body, font=app.k_body, fg=TEXT, bg=SURFACE,
+                anchor="w", justify="left", wraplength=560, padx=12, pady=8,
+            )
+            box.pack(fill="x")
+        files = intro.get("files") or []
+        if files:
+            tk.Label(
+                inner, text="改动文件", font=app.k_group, fg=DIM, bg=PANEL, anchor="w",
+            ).pack(anchor="w", pady=(8, 3))
+            names = "\n".join(Path(item).name for item in files)
+            tk.Label(
+                inner, text=names, font=app.k_body, fg=TEXT, bg=SURFACE,
+                anchor="w", justify="left", wraplength=560, padx=12, pady=8,
+            ).pack(fill="x")
+
+        bar = tk.Frame(inner, bg=PANEL, bd=0, highlightthickness=0)
+        bar.pack(fill="x", pady=(14, 0))
+        Button(
+            bar, "打开对话", lambda: (self._close(), app._open_session(session)),
+            width=104, height=34, radius=12, font=app.k_small,
+            fill=(GRAD_A, GRAD_B), text_color=ACCENT_DARK,
+        ).pack(side="left")
+        Button(
+            bar, "复制 Markdown", lambda: app._copy_session_markdown(session),
+            width=124, height=34, radius=12, font=app.k_small, fill=SURFACE,
+            hover=CARD, text_color=MUTED, hover_text_color=TEXT,
+        ).pack(side="left", padx=(8, 0))
+        Button(
+            bar, "关闭", self._close, width=72, height=34, radius=12,
+            font=app.k_small, fill=SURFACE, hover=CARD, text_color=MUTED,
+            hover_text_color=TEXT,
+        ).pack(side="right")
+        self.focus_set()
+
+    def _close(self, _event=None) -> str:
+        self.destroy()
+        if getattr(self.app, "_preview_overlay", None) is self:
+            self.app._preview_overlay = None
+        self.app.focus_set()
         return "break"

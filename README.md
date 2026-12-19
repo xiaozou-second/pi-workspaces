@@ -42,7 +42,7 @@ window onto that folder:
   sidebar; a Git panel lists changes and recent commits and can fetch, pull,
   push, commit, open the remote, or create a worktree (`repo@branch`, registered
   as a new workspace automatically).
-- **Native and fast** — ~4,200 lines of Python + Tk, zero third-party
+- **Native and fast** — ~5,400 lines of Python + Tk, zero third-party
   dependencies. No Chromium, no local server, no background daemon. Cold start
   is ~0.07 s and it idles around 37 MB.
 
@@ -104,17 +104,25 @@ your history on its own.
 | **Manage** | Move a conversation to the Recycle Bin / trash, reveal it in Explorer / your file manager, copy its path or ID, export a transcript as Markdown or copy it to the clipboard, favorite (★) it or give it a local display name. |
 | **Full-text search** | The scope toggle offers `本工作区 / 全部工作区 / 收藏`. Queries of 2+ characters also scan message bodies on a worker thread; content-only hits get a colored snippet in place of the model chip. |
 | **Live sessions** | `运行中` chips on cards whose session file is held by a running `pi` process (parsed from `--session` in its command line). Hover preview: first prompt, last line, recently touched files. |
-| **Git** | Branch, dirty count and ahead/behind in the sidebar and header. `Git 管理` / `Ctrl+G` switches the main panel to a Git page (no extra window): change list with click-to-view inline diffs, recent commits, worktrees, and fetch / pull / push / commit / open remote / new worktree actions. Uses your local `git` and explains itself when it is missing. |
+| **Git** | Branch, dirty count and ahead/behind in the sidebar and header. `Git 管理` / `Ctrl+G` switches the main panel to a Git page (no extra window): change list with click-to-view inline diffs, click a commit to copy its sha, discard one file's changes, switch branch, remove a linked worktree, recent commits, worktrees, and fetch / pull / push / commit / open remote / new worktree actions. Uses your local `git` and explains itself when it is missing. |
 | **Views & keys** | `对话 / Git / 统计` share the main panel; `Ctrl+1/2/3` switch them, `Ctrl+G` toggles Git, `Ctrl+P` opens the command palette. |
 | **Editor / shell** | Right-click a workspace → `在编辑器中打开` (VS Code, Cursor, VSCodium, Zed, Sublime…), `在终端中打开` (a plain shell, no pi) or `复制工作区路径`. |
-| **Quick switcher** | `Ctrl+P` filters workspaces, recent conversations and a dozen commands (新建对话、Git 管理、使用统计、只看收藏…) as you type; `Enter` runs the top hit. |
-| **Auto-clean old sessions** | Settings → `清理老会话…`: after N days of inactivity, move sessions into `~/.pi/agent/sessions-archive` (restorable) or to the recycle bin; runs once a day at most, skips sessions a running `pi` still holds. `已归档会话…` lists the archive and can restore or trash entries. |
+| **Quick switcher** | `Ctrl+P` filters workspaces, recent conversations and 16 commands (新建对话、预览、Git 管理、使用统计、切换时间范围、只看收藏…) as you type; `Enter` runs the top hit. |
+| **Filters & preview** | Time-range chip in the search row (`全部时间 / 近 7 天 / 近 30 天`); `Space` opens a preview card (first prompt, last line, touched files, copy Markdown); big workspaces show `还有 N 条未显示` with `显示更多` (+120 cards). |
+| **Auto-clean old sessions** | Settings → `清理老会话…`: after N days of inactivity, move sessions into `~/.pi/agent/sessions-archive` (restorable) or to the recycle bin; runs once a day at most, skips sessions a running `pi` still holds, prunes empty session folders and shows archive size. `已归档会话…` lists the archive with restore / restore-all / delete. |
+| **Autostart** | Settings → `开机自启动` writes the Startup shortcut (Windows) or `~/.config/autostart` entry (Linux). |
 | **统计** | Third page in the main panel: workspace / conversation / message / disk totals, a 7-day activity chart, top models and the busiest workspaces, all computed from the local session files. |
 | **Live refresh** | A cheap mtime watch on the sessions folder rescans within seconds when pi writes a new conversation; hovering a card previews its first prompt. |
 | **Desktop shortcuts** | Right-click a workspace → `桌面快捷方式`. A `.lnk` on Windows or a FreeDesktop `.desktop` file on Linux. |
 | **Live pi usage** | Bottom-right shows running `pi` processes and their resident memory. |
 | **Phone remote** | Optional web page: browse workspaces and sessions from your phone, resume or start a chat over `pi --mode rpc`, or hand it back to the desktop terminal. Runs on a local port with a token; use a tunnel to reach it from outside your LAN. |
 | **Settings** | Toggle auto-discovery, open the state folder or error log, view the version. |
+
+## Tests
+
+```bash
+python run_tests.py     # runs test_app.py and test_remote.py with localhost proxy bypass
+```
 
 ## Phone remote
 
@@ -171,6 +179,9 @@ What the phone page does:
   `export_html` to a file on the computer, and a slash-command picker
   (`get_commands`) that inserts the command into the composer; long-press any
   message to copy it; expanded workspaces are remembered.
+- **Maintenance** — the gear menu also offers 使用统计 (`/api/stats`), 清理老会话
+  (archive or trash old conversations, `/api/clean`) and 已归档会话 (restore
+  or restore-all from the archive), mirroring the desktop dialogs.
 - **Keep-alive** — the APK starts a `dataSync` foreground service while a chat
   stream is open, so Android is less likely to kill the SSE connection during a
   long run (a "Pi 远控运行中" notification stays in the shade).

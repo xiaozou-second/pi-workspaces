@@ -97,29 +97,33 @@ a.update()
 print("selection reuse ok", len(row_frames), "rows", len(a._session_cards), "cards")
 
 # Wheel scrolling works with X11 buttons 4/5 and with MouseWheel elsewhere;
-# the thin overlay scrollbar keeps its thumb inside the track.
+# the thin overlay scrollbar keeps its thumb inside the track. Only runs when
+# the sidebar actually overflows, which depends on the window height.
 canvas = a.ws_scroll._parent_canvas
 canvas.yview_moveto(0)
 a.update()
 row = next(iter(a._ws_rows.values()))["frame"]
-x, y = row.winfo_rootx() + 30, row.winfo_rooty() + 20
-row.event_generate("<Button-5>", x=30, y=20, rootx=x, rooty=y)
-a.update()
-down = canvas.yview()[0]
-assert down > 0, "wheel down did not scroll"
-row.event_generate("<Button-4>", x=30, y=20, rootx=x, rooty=y)
-a.update()
-assert canvas.yview()[0] < down, "wheel up did not scroll"
-row.event_generate("<MouseWheel>", delta=-120, x=30, y=20, rootx=x, rooty=y)
-a.update()
-assert canvas.yview()[0] > 0, "MouseWheel did not scroll"
-bar = a.ws_scroll._bar
-assert bar.winfo_manager() == "grid" and bar.winfo_width() > 0
-left, top, right, bottom = bar.bbox(a.ws_scroll._thumb)
-assert 0 <= top < bottom <= canvas.winfo_height() + 1, (top, bottom)
-assert 0 <= left < right <= bar.winfo_width()
-canvas.yview_moveto(0)
-print("wheel scroll ok")
+if a.ws_scroll.winfo_reqheight() > canvas.winfo_height() + 2:
+    x, y = row.winfo_rootx() + 30, row.winfo_rooty() + 20
+    row.event_generate("<Button-5>", x=30, y=20, rootx=x, rooty=y)
+    a.update()
+    down = canvas.yview()[0]
+    assert down > 0, "wheel down did not scroll"
+    row.event_generate("<Button-4>", x=30, y=20, rootx=x, rooty=y)
+    a.update()
+    assert canvas.yview()[0] < down, "wheel up did not scroll"
+    row.event_generate("<MouseWheel>", delta=-120, x=30, y=20, rootx=x, rooty=y)
+    a.update()
+    assert canvas.yview()[0] > 0, "MouseWheel did not scroll"
+    bar = a.ws_scroll._bar
+    assert bar.winfo_manager() == "grid" and bar.winfo_width() > 0
+    left, top, right, bottom = bar.bbox(a.ws_scroll._thumb)
+    assert 0 <= top < bottom <= canvas.winfo_height() + 1, (top, bottom)
+    assert 0 <= left < right <= bar.winfo_width()
+    canvas.yview_moveto(0)
+    print("wheel scroll ok")
+else:
+    print("wheel scroll skipped (sidebar fits)")
 
 query = ws.sessions[0].title[:4]
 a.search.insert(0, query)
@@ -453,6 +457,24 @@ finally:
     a._render_sessions()
     a.update()
 
+# Space preview overlay, time-range filter and the "show more" footer.
+a._preview_selected()
+a.update()
+assert a._preview_overlay is not None
+a._preview_overlay._close()
+a.update()
+assert a._preview_overlay is None
+range_before = a.range_days
+a._cycle_range()
+a.update()
+assert a.range_days == (7 if range_before == 0 else 30 if range_before == 7 else 0)
+while a.range_days != range_before:
+    a._cycle_range()
+a.update()
+a._render_more_row(200, 120)
+assert a._more_row.winfo_manager() and "80" in a._more_row.winfo_children()[0].cget("text")
+a._render_more_row(120, 120)
+assert not a._more_row.winfo_manager()
 print("canvas cards ok")
 
 # Pixel ellipsis must fit the requested width and leave short text untouched.
@@ -638,9 +660,58 @@ if core.git_path():
     assert cached[core.norm_key(str(repo))].is_repo
     core.invalidate_git(str(repo))
     assert core.norm_key(str(repo)) not in core._GIT_CACHE
+    # branch / discard / worktree helpers on a committed throwaway repo.
+    repo2 = Path(tmp) / "repo2"
+    repo2.mkdir()
+    gitc = core.git_path()
+    def git2(*args):
+        subprocess.run(
+            [gitc, "-C", str(repo2), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+            check=True, capture_output=True,
+        )
+    git2("init", "-q")
+    (repo2 / "a.txt").write_text("orig\n", encoding="utf-8")
+    git2("add", "-A")
+    git2("commit", "-qm", "init")
+    branches = core.git_branches(str(repo2))
+    assert branches and branches[0] in ("main", "master"), branches
+    (repo2 / "a.txt").write_text("changed\n", encoding="utf-8")
+    (repo2 / "new.txt").write_text("x\n", encoding="utf-8")
+    ok, out = core.git_discard(str(repo2), "new.txt")
+    assert not ok, "untracked file must not be discarded"
+    ok, out = core.git_discard(str(repo2), "a.txt")
+    assert ok and (repo2 / "a.txt").read_text(encoding="utf-8").startswith("orig"), out
+    ok, wt = core.git_worktree_add(str(repo2), "wt-branch")
+    assert ok and Path(wt).is_dir(), wt
+    assert any(core.norm_key(p) == core.norm_key(wt) for p, _b in core.git_worktrees(str(repo2)))
+    ok, out = core.git_worktree_remove(str(repo2), wt)
+    assert ok and not Path(wt).exists(), out
+    ok, out = core.git_checkout(str(repo2), "no-such-branch")
+    assert not ok
 stats_pair, active_keys = core.pi_runtime()
 assert isinstance(active_keys, set)
 assert core.pi_process_stats() == core.pi_runtime()[0]
+
+# Title cleanup strips prompt noise such as image markers and wrapper tags.
+assert core.clean_title("[#image 1] 帮我看下 Attached image paths: - a.png") == "帮我看下"
+assert core.clean_title("<command-name>/plan</command-name> hello") == "hello"
+assert core.clean_title("[#image 1]") == "[图片]"
+noisy = Path(tmp) / "noisy.jsonl"
+noisy.write_text(
+    json.dumps({"type": "session", "id": "n", "cwd": str(tmp), "timestamp": "2026-12-07T00:00:00Z"}) + "\n"
+    + json.dumps({"type": "message", "message": {"role": "user", "content": "[#image 1] 看图说话 Attached image paths: - clipboard.png"}}) + "\n",
+    encoding="utf-8",
+)
+parsed = core.parse_session(noisy, noisy.stat())
+assert parsed and parsed["title"] == "看图说话", parsed
+
+# stats summary feeds both the desktop panel and the remote endpoint.
+summary = core.stats_summary(core.scan_sessions(), a.workspaces)
+assert summary["workspaces"] == len(a.workspaces) and len(summary["days"]) == 7
+
+# Incremental content search reports completeness.
+hits_ex, complete = core.search_content_ex("zebra", [probe_session])
+assert "zebracorn" in hits_ex[str(probe)] and complete is True
 
 # Archive / cleanup helpers work against a throwaway agent dir.
 original_agent = core.AGENT_DIR
@@ -668,9 +739,16 @@ try:
     assert report["done"] == 1 and not old_file.exists(), report
     archived = core.list_archived_sessions()
     assert len(archived) == 1 and archived[0].path.endswith("old.jsonl"), archived
+    stats_info = core.archived_stats()
+    assert stats_info["count"] == 1 and stats_info["size"] > 0, stats_info
     restored_path = core.restore_archived(archived[0].path)
     assert Path(restored_path) == old_file and old_file.exists()
     assert core.list_archived_sessions() == []
+    old_file.unlink()
+    old_file.write_text("{\"type\":\"session\",\"id\":\"o2\",\"cwd\":\"/p\"}\n", encoding="utf-8")
+    core.archive_session(str(old_file))
+    report_all = core.restore_all_archived()
+    assert report_all["restored"] == 1 and old_file.exists(), report_all
     try:
         core.auto_clean(30, "bogus", [])
         raise AssertionError("bad mode accepted")
