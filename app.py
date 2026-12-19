@@ -124,6 +124,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self._previews: dict[str, str] = {}
         self._watch_sig: int | None = None
         self._watch_busy = False
+        self._scan_silent = False
         self._git_panel = None
         self._stats_panel = None
         self._palette = None
@@ -560,16 +561,19 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             for ws in source
         )
 
-    def _scan(self, fresh: bool = False) -> None:
+    def _scan(self, fresh: bool = False, silent: bool = False) -> None:
+        """Rescan sessions; `silent` skips button/status flicker for background runs."""
         if self.scanning:
             self._scan_again = True
             return
         self._scan_again = False
         self._flush_state()
         self.scanning = True
-        self.refresh_btn.configure(state="disabled", text="扫描中")
-        self.add_btn.configure(state="disabled")
-        self._set_status("正在扫描会话…")
+        self._scan_silent = silent
+        if not silent:
+            self.refresh_btn.configure(state="disabled", text="扫描中")
+            self.add_btn.configure(state="disabled")
+            self._set_status("正在扫描会话…")
         paths = self._state_paths()
         git_paths = list(dict.fromkeys([ws.path for ws in self.workspaces] + paths))
         threading.Thread(
@@ -647,7 +651,9 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             sig = item.get("sig")
             if sig is not None:
                 if self._watch_sig is not None and sig != self._watch_sig and not self.scanning:
-                    self._scan()
+                    # pi writes the live session file constantly; keep those
+                    # rescans invisible instead of blinking the toolbar.
+                    self._scan(silent=True)
                 self._watch_sig = sig
         elif kind == "flash":
             self._flash(str(item.get("text") or ""))
@@ -666,6 +672,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self._show_remote_urls(item["urls"], item["hint"])
         elif kind == "error":
             self.scanning = False
+            self._scan_silent = False
             self.refresh_btn.configure(state="normal", text="刷新")
             self.add_btn.configure(state="normal")
             self._set_status("扫描失败")
@@ -674,8 +681,11 @@ class PiWorkspaces(RowsMixin, tk.Tk):
 
     def _on_scan_done(self, item: dict) -> None:
         self.scanning = False
-        self.refresh_btn.configure(state="normal", text="刷新")
-        self.add_btn.configure(state="normal")
+        silent = self._scan_silent
+        self._scan_silent = False
+        if not silent:
+            self.refresh_btn.configure(state="normal", text="刷新")
+            self.add_btn.configure(state="normal")
         sessions = item["sessions"]
         self._exists = item.get("exists") or {}
         workspaces, added = core.discover_workspaces(self.ui_state, sessions, self._exists)
@@ -703,7 +713,10 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self._reveal_selected()
         if "stats" in item:
             self._set_stats(item.get("stats"))
-        self._set_status(f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话")
+        if not silent:
+            self._set_status(
+                f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话"
+            )
         self._maybe_auto_clean()
         self._maybe_rescan()
 
@@ -1217,6 +1230,8 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.after(4000, self._watch_tick)
 
     def _on_git_info(self, data: dict) -> None:
+        if data == self.git_info:
+            return
         self.git_info = data
         self._render_workspaces()
         ws = self._selected()

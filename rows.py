@@ -950,10 +950,13 @@ class RowsMixin:
             self._clear_content_hits()
         sessions = self._view_for(ws, query)
         if self._cards_source is not sessions:
-            # A new query or workspace starts at the top; a stale offset would
-            # leave the first match scrolled out of view.
-            self._sync_session_cards(sessions, reset=True)
+            # Only a new workspace/query/scope starts at the top; a background
+            # rescan that returns the same sessions must not move the view.
+            context = (ws.key, query, self.scope_mode)
+            same_view = context == getattr(self, "_cards_context", None)
+            self._sync_session_cards(sessions, reset=not same_view)
             self._cards_key = ws.key
+            self._cards_context = context
 
         limit = len(self._session_cards)
         groups = [_group_for(item.updated) for item in sessions[:limit]]

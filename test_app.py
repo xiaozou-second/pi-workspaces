@@ -420,6 +420,39 @@ a.view_var.set("对话")
 a._on_view("对话")
 a.update()
 
+# Background rescans stay silent: no button text/state flash.
+a._scan(silent=True)
+assert a.refresh_btn.cget("state") == "normal" and a.refresh_btn.cget("text") == "刷新"
+deadline = time.time() + 5
+while time.time() < deadline and a.scanning:
+    a.update()
+    time.sleep(0.02)
+assert not a.scanning and a.refresh_btn.cget("state") == "normal"
+
+# A rescan that returns the same view keeps the scroll position (no reset).
+resets = []
+real_sync = a._sync_session_cards
+
+def spy_sync(sessions, reset=False):
+    resets.append(reset)
+    return real_sync(sessions, reset=reset)
+
+a._sync_session_cards = spy_sync
+try:
+    a._cards_source = None
+    a._render_sessions()
+    assert resets and resets[-1] is False, resets
+    a.search.insert(0, "zz")
+    a._cards_source = None
+    a._render_sessions()
+    assert resets[-1] is True, resets
+finally:
+    a._sync_session_cards = real_sync
+    a.search.delete(0, "end")
+    a._cards_source = None
+    a._render_sessions()
+    a.update()
+
 print("canvas cards ok")
 
 # Pixel ellipsis must fit the requested width and leave short text untouched.
