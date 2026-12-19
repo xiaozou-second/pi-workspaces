@@ -127,6 +127,9 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self._git_panel = None
         self._stats_panel = None
         self._palette = None
+        self._cleanup_dialog = None
+        self._archive_dialog = None
+        self._auto_checked = False
         self.main_empty = None
 
         self._fonts()
@@ -648,6 +651,15 @@ class PiWorkspaces(RowsMixin, tk.Tk):
                 self._watch_sig = sig
         elif kind == "flash":
             self._flash(str(item.get("text") or ""))
+        elif kind == "clean":
+            result = item.get("result") or {}
+            auto = bool(item.get("auto"))
+            label = "归档" if result.get("mode") == "archive" else "清理"
+            if result.get("done"):
+                self._flash(f"已{'自动' if auto else ''}{label} {result['done']} 个旧会话")
+            elif not auto:
+                self._flash("没有需要清理的旧会话")
+            self._scan(fresh=True)
         elif kind == "error_msg":
             messagebox.showerror(item.get("title") or "出错了", str(item.get("error")), parent=self)
         elif kind == "remote_url":
@@ -692,6 +704,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         if "stats" in item:
             self._set_stats(item.get("stats"))
         self._set_status(f"发现 {len(self.workspaces)} 个工作区 · {len(self.sessions)} 个对话")
+        self._maybe_auto_clean()
         self._maybe_rescan()
 
     def _stats_loop(self) -> None:
@@ -1089,6 +1102,14 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             label="自动发现工作区", variable=self._auto_var, command=self._on_autodiscover
         )
         menu.add_separator()
+        clean = self.ui_state.get("autoClean") or {}
+        days = int(clean.get("days") or 30)
+        mode_label = "归档" if clean.get("mode") != "trash" else "回收站"
+        menu.add_command(
+            label=f"清理老会话…（{days} 天 · {mode_label}）", command=self._open_cleanup
+        )
+        menu.add_command(label="已归档会话…", command=self._open_archives)
+        menu.add_separator()
         menu.add_command(label="打开状态目录", command=self._open_state_dir)
         menu.add_command(label="查看错误日志", command=self._show_error_log)
         menu.add_separator()
@@ -1359,6 +1380,58 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self.selected_key = key
         self._reveal_pending = True
         self._scan(fresh=True)
+
+    # ------------------------------------------------------ cleanup / archive
+
+    def _maybe_auto_clean(self) -> None:
+        """Run the configured cleanup at most once per day, on the first scan."""
+        if self._auto_checked:
+            return
+        self._auto_checked = True
+        cfg = self.ui_state.get("autoClean") or {}
+        if not cfg.get("enabled"):
+            return
+        last = float(cfg.get("lastRun") or 0)
+        if time.time() - last < 86400:
+            return
+        self._run_cleanup(int(cfg.get("days") or 30), cfg.get("mode") or "archive", auto=True)
+
+    def _run_cleanup(self, days: int, mode: str, auto: bool = False) -> None:
+        cfg = self.ui_state.setdefault("autoClean", {})
+        cfg["lastRun"] = time.time()
+        self._save_state(now=True)
+        self._flash("正在清理旧会话…")
+        sessions = list(self.sessions)
+
+        def worker() -> None:
+            try:
+                result = core.auto_clean(days, mode, sessions)
+            except Exception as exc:
+                self.queue.put({"kind": "error_msg", "title": "清理失败", "error": str(exc)})
+                return
+            self.queue.put({"kind": "clean", "result": result, "auto": auto})
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _open_cleanup(self) -> None:
+        from cleanup import CleanupDialog
+
+        if self._cleanup_dialog is not None:
+            try:
+                self._cleanup_dialog.destroy()
+            except Exception:
+                pass
+        self._cleanup_dialog = CleanupDialog(self)
+
+    def _open_archives(self) -> None:
+        from cleanup import ArchiveDialog
+
+        if self._archive_dialog is not None:
+            try:
+                self._archive_dialog.destroy()
+            except Exception:
+                pass
+        self._archive_dialog = ArchiveDialog(self)
 
     def _open_state_dir(self) -> None:
         try:

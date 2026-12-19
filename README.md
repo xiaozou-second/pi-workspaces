@@ -108,6 +108,7 @@ your history on its own.
 | **Views & keys** | `对话 / Git / 统计` share the main panel; `Ctrl+1/2/3` switch them, `Ctrl+G` toggles Git, `Ctrl+P` opens the command palette. |
 | **Editor / shell** | Right-click a workspace → `在编辑器中打开` (VS Code, Cursor, VSCodium, Zed, Sublime…), `在终端中打开` (a plain shell, no pi) or `复制工作区路径`. |
 | **Quick switcher** | `Ctrl+P` filters workspaces, recent conversations and a dozen commands (新建对话、Git 管理、使用统计、只看收藏…) as you type; `Enter` runs the top hit. |
+| **Auto-clean old sessions** | Settings → `清理老会话…`: after N days of inactivity, move sessions into `~/.pi/agent/sessions-archive` (restorable) or to the recycle bin; runs once a day at most, skips sessions a running `pi` still holds. `已归档会话…` lists the archive and can restore or trash entries. |
 | **统计** | Third page in the main panel: workspace / conversation / message / disk totals, a 7-day activity chart, top models and the busiest workspaces, all computed from the local session files. |
 | **Live refresh** | A cheap mtime watch on the sessions folder rescans within seconds when pi writes a new conversation; hovering a card previews its first prompt. |
 | **Desktop shortcuts** | Right-click a workspace → `桌面快捷方式`. A `.lnk` on Windows or a FreeDesktop `.desktop` file on Linux. |

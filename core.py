@@ -20,7 +20,7 @@ from functools import cached_property
 from pathlib import Path
 
 APP_NAME = "Pi Workspaces"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 IS_WIN = sys.platform.startswith("win")
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 AGENT_DIR = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
@@ -48,6 +48,7 @@ DEFAULT_STATE = {
     "searchScope": "ws",
     "favorites": [],
     "aliases": {},
+    "autoClean": {"enabled": False, "days": 30, "mode": "archive", "lastRun": 0},
     "geometry": None,
 }
 
@@ -95,6 +96,18 @@ def load_state() -> dict:
         state["aliases"] = {}
     if state.get("searchScope") not in ("ws", "all", "fav"):
         state["searchScope"] = "all" if state.get("searchAll") else "ws"
+    clean = state.get("autoClean")
+    if not isinstance(clean, dict):
+        clean = {}
+    clean.setdefault("enabled", False)
+    try:
+        clean["days"] = max(1, int(clean.get("days") or 30))
+    except (TypeError, ValueError):
+        clean["days"] = 30
+    if clean.get("mode") not in ("archive", "trash"):
+        clean["mode"] = "archive"
+    clean["lastRun"] = float(clean.get("lastRun") or 0)
+    state["autoClean"] = clean
     for ws in state["workspaces"]:
         if not isinstance(ws, dict) or not ws.get("path"):
             continue
@@ -2034,6 +2047,129 @@ def search_content(query: str, sessions, limit: int = 60,
         except OSError:
             continue
     return hits
+
+
+# ------------------------------------------------------ archive & cleanup
+
+def sessions_dir() -> Path:
+    return AGENT_DIR / "sessions"
+
+
+def archive_dir() -> Path:
+    return AGENT_DIR / "sessions-archive"
+
+
+def _active_session_keys() -> set[str]:
+    try:
+        return {norm_key(path) for path in pi_active_sessions()}
+    except Exception:
+        return set()
+
+
+def find_old_sessions(days: float, sessions=None, now: float | None = None) -> list[Session]:
+    """Sessions whose last activity is older than `days`, minus live ones."""
+    now = time.time() if now is None else now
+    cutoff = now - max(0.0, float(days)) * 86400
+    if sessions is None:
+        sessions = scan_sessions()
+    busy = _active_session_keys()
+    return [
+        session for session in sessions
+        if session.updated < cutoff and norm_key(session.path) not in busy
+    ]
+
+
+def archive_session(path: str) -> str:
+    """Move a session file out of the sessions tree into the archive folder."""
+    src = Path(path).resolve()
+    root = sessions_dir().resolve()
+    if root not in src.parents:
+        raise ValueError("只能归档会话目录内的文件")
+    if src.suffix != ".jsonl":
+        raise ValueError("只能归档会话文件")
+    if not src.exists():
+        raise FileNotFoundError("会话文件不存在")
+    target = archive_dir() / src.relative_to(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        raise FileExistsError(f"归档中已存在同名会话：{target.name}")
+    shutil.move(str(src), str(target))
+    return str(target)
+
+
+def restore_archived(path: str) -> str:
+    """Move an archived session back under the sessions tree."""
+    src = Path(path).resolve()
+    root = archive_dir().resolve()
+    if root not in src.parents:
+        raise ValueError("不是归档目录内的文件")
+    if src.suffix != ".jsonl":
+        raise ValueError("只能恢复会话文件")
+    if not src.exists():
+        raise FileNotFoundError("归档文件不存在")
+    target = sessions_dir() / src.relative_to(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        raise FileExistsError("原位置已存在同名会话")
+    shutil.move(str(src), str(target))
+    return str(target)
+
+
+def list_archived_sessions() -> list[Session]:
+    """Parsed metadata for every archived session, newest first."""
+    root = archive_dir()
+    if not root.is_dir():
+        return []
+    result: list[Session] = []
+    for path in root.rglob("*.jsonl"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        data = parse_session(path, st)
+        if data:
+            try:
+                result.append(Session(**data))
+                continue
+            except TypeError:
+                pass
+        result.append(Session(
+            path=str(path), id="", cwd="", title=path.stem, name="", model="",
+            created=st.st_mtime, updated=st.st_mtime, messages=0, size=st.st_size,
+        ))
+    result.sort(key=lambda item: item.updated, reverse=True)
+    return result
+
+
+def delete_archived(path: str) -> None:
+    """Send one archived session file to the recycle bin / trash."""
+    src = Path(path).resolve()
+    root = archive_dir().resolve()
+    if root not in src.parents or src.suffix != ".jsonl":
+        raise ValueError("不是归档目录内的会话")
+    if not src.exists():
+        raise FileNotFoundError("归档文件不存在")
+    recycle_file(src)
+
+
+def auto_clean(days: float, mode: str = "archive", sessions=None,
+               now: float | None = None) -> dict:
+    """Archive or trash sessions older than `days`; returns a small report."""
+    if mode not in ("archive", "trash"):
+        raise ValueError("未知清理模式")
+    old = find_old_sessions(days, sessions, now)
+    done = 0
+    failed = 0
+    for session in old:
+        try:
+            if mode == "trash":
+                recycle_file(Path(session.path))
+            else:
+                archive_session(session.path)
+            done += 1
+        except Exception:
+            failed += 1
+    return {"candidates": len(old), "done": done, "failed": failed, "mode": mode}
 
 
 # ------------------------------------------------------- running pi sessions

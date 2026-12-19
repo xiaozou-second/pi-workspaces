@@ -608,6 +608,44 @@ if core.git_path():
 stats_pair, active_keys = core.pi_runtime()
 assert isinstance(active_keys, set)
 assert core.pi_process_stats() == core.pi_runtime()[0]
+
+# Archive / cleanup helpers work against a throwaway agent dir.
+original_agent = core.AGENT_DIR
+try:
+    core.AGENT_DIR = Path(tmp) / "agent-archive"
+    sdir = core.AGENT_DIR / "sessions" / "--p--"
+    sdir.mkdir(parents=True)
+    old_file = sdir / "old.jsonl"
+    old_file.write_text(
+        json.dumps({"type": "session", "id": "o", "cwd": "/p", "timestamp": "2026-01-01T00:00:00Z"}) + "\n"
+        + json.dumps({"type": "message", "message": {"role": "user", "content": "旧问题"}}) + "\n",
+        encoding="utf-8",
+    )
+    old_session = core.Session(
+        path=str(old_file), id="o", cwd="/p", title="旧对话", name="", model="",
+        created=0, updated=time.time() - 40 * 86400, messages=1,
+        size=old_file.stat().st_size,
+    )
+    fresh_session = core.Session(
+        path=str(sdir / "new.jsonl"), id="n", cwd="/p", title="新对话", name="",
+        model="", created=0, updated=time.time(), messages=1, size=1,
+    )
+    assert core.find_old_sessions(30, [old_session, fresh_session]) == [old_session]
+    report = core.auto_clean(30, "archive", [old_session, fresh_session])
+    assert report["done"] == 1 and not old_file.exists(), report
+    archived = core.list_archived_sessions()
+    assert len(archived) == 1 and archived[0].path.endswith("old.jsonl"), archived
+    restored_path = core.restore_archived(archived[0].path)
+    assert Path(restored_path) == old_file and old_file.exists()
+    assert core.list_archived_sessions() == []
+    try:
+        core.auto_clean(30, "bogus", [])
+        raise AssertionError("bad mode accepted")
+    except ValueError:
+        pass
+finally:
+    core.AGENT_DIR = original_agent
+print("archive ok")
 hits = core.search_content("zebra", [probe_session])
 assert "zebracorn" in hits[str(probe)], hits
 assert core.search_content("z", [probe_session]) == {}

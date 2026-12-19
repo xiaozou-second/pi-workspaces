@@ -92,6 +92,8 @@ class QuickSwitch(tk.Frame):
             ("打开工作区目录", app._open_folder),
             ("只看收藏", fav_scope),
             ("只看本工作区", chat_scope),
+            ("清理老会话", app._open_cleanup),
+            ("已归档会话", app._open_archives),
             ("桌面快捷方式", app._shortcut_selected),
             ("设置", app._open_settings),
         ]
