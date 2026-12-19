@@ -394,6 +394,7 @@ class GitPanel(tk.Frame):
             self._show_output(out or f"{label}完成", TEAL if ok else ROSE)
             if ok:
                 self.app._flash(f"Git：{label}完成")
+                core.invalidate_git(self.path)
                 self.app._scan()
         self.refresh()
 
@@ -420,6 +421,7 @@ class GitPanel(tk.Frame):
             self._show_output(out or ("提交完成" if ok else "提交失败"), TEAL if ok else ROSE)
             if ok:
                 self.app._flash("已提交改动")
+                core.invalidate_git(self.path)
                 self.app._scan()
         self.refresh()
 
@@ -480,6 +482,7 @@ class GitPanel(tk.Frame):
             ok, out = result
             if ok:
                 self._show_output(f"已创建 {out}", TEAL)
+                core.invalidate_git(self.path)
                 self.app._adopt_path(out)
             else:
                 self._show_output(out or "创建失败", ROSE)

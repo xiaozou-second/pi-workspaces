@@ -44,7 +44,7 @@ window onto that folder:
   as a new workspace automatically).
 - **Native and fast** — ~4,200 lines of Python + Tk, zero third-party
   dependencies. No Chromium, no local server, no background daemon. Cold start
-  is ~0.15 s and it idles around 37 MB.
+  is ~0.07 s and it idles around 37 MB.
 
 > Pi Workspaces is a launcher, not an IDE. It hands the right folder and session
 > file back to the CLI you already trust.

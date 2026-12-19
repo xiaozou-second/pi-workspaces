@@ -138,8 +138,8 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self._auto_var = tk.BooleanVar(value=bool(self.ui_state.get("autoDiscover", True)))
         self._render_all()
         self.bind("<Control-f>", self._focus_search)
-        self.bind("<Control-r>", lambda _e: self._scan())
-        self.bind("<F5>", lambda _e: self._scan())
+        self.bind("<Control-r>", lambda _e: self._scan(fresh=True))
+        self.bind("<F5>", lambda _e: self._scan(fresh=True))
         self.bind("<Control-n>", lambda _e: self._new_chat_selected())
         self.bind("<Control-p>", self._quick_switch)
         self.bind("<Control-g>", lambda _e: self._toggle_git())
@@ -254,7 +254,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         )
         self.mode.pack(side="left", padx=(0, 8))
         self.refresh_btn = Button(
-            controls, "刷新", self._scan, width=68, height=34, radius=12,
+            controls, "刷新", lambda: self._scan(fresh=True), width=68, height=34, radius=12,
             font=self.k_small, fill=SURFACE, hover=CARD_HOVER,
             text_color=MUTED, hover_text_color=TEXT,
         )
@@ -430,23 +430,29 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         )
         image = tk.PhotoImage(width=size, height=size)
         top, bottom = (244, 141, 190), (168, 143, 243)
+        span = max(1, 2 * (size - 1))
+        table = [
+            "#%02x%02x%02x" % (
+                int(top[0] + (bottom[0] - top[0]) * i / span + 0.5),
+                int(top[1] + (bottom[1] - top[1]) * i / span + 0.5),
+                int(top[2] + (bottom[2] - top[2]) * i / span + 0.5),
+            )
+            for i in range(span + 1)
+        ]
+        # Precompute the rounded-corner mask so the pixel loop is table lookups.
+        edge = [min(x, size - 1 - x) for x in range(size)]
+        inside = [
+            [
+                edge[x] >= radius or edge[y] >= radius
+                or (radius - edge[x]) ** 2 + (radius - edge[y]) ** 2 <= radius ** 2
+                for x in range(size)
+            ]
+            for y in range(size)
+        ]
         rows = []
         for y in range(size):
-            row = []
-            for x in range(size):
-                near_x = min(x, size - 1 - x)
-                near_y = min(y, size - 1 - y)
-                outside = (
-                    near_x < radius and near_y < radius
-                    and (radius - near_x) ** 2 + (radius - near_y) ** 2 > radius ** 2
-                )
-                if outside:
-                    row.append(BG)
-                    continue
-                mix = (x + y) / (2 * (size - 1))
-                row.append("#%02x%02x%02x" % tuple(
-                    int(round(a + (b - a) * mix)) for a, b in zip(top, bottom)
-                ))
+            mask_y = inside[y]
+            row = [table[x + y] if mask_y[x] else BG for x in range(size)]
             rows.append("{" + " ".join(row) + "}")
         image.put(" ".join(rows))
         canvas.create_image(0, 0, image=image, anchor="nw")
@@ -551,7 +557,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             for ws in source
         )
 
-    def _scan(self) -> None:
+    def _scan(self, fresh: bool = False) -> None:
         if self.scanning:
             self._scan_again = True
             return
@@ -565,7 +571,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         git_paths = list(dict.fromkeys([ws.path for ws in self.workspaces] + paths))
         threading.Thread(
             target=self._scan_worker,
-            args=(paths, git_paths),
+            args=(paths, git_paths, fresh),
             daemon=True,
         ).start()
 
@@ -581,23 +587,24 @@ class PiWorkspaces(RowsMixin, tk.Tk):
             self._scan_again = False
             self.after(50, self._scan)
 
-    def _scan_worker(self, paths: list[str], git_paths: list[str] | None = None) -> None:
+    def _scan_worker(self, paths: list[str], git_paths: list[str] | None = None,
+                     fresh: bool = False) -> None:
         try:
             sessions = core.scan_sessions()
             exists = core.existing_paths(paths + [s.cwd for s in sessions])
-            # Post the list before the process stats: walking every process can
-            # take 100-200 ms on Windows, and it must not delay the first paint.
+            # Post the list before process stats and git: the first paint must
+            # not wait for a process walk or per-repo `git status` subprocesses.
             self.queue.put(
                 {"kind": "scan", "sessions": sessions, "exists": exists}
             )
-            self.queue.put({
-                "kind": "stats",
-                "data": core.pi_process_stats(),
-                "active": core.pi_active_sessions(),
-            })
+            stats, active = core.pi_runtime()
+            self.queue.put({"kind": "stats", "data": stats, "active": active})
             if git_paths:
-                # Git status shells out per repo; it lands after the first paint.
-                self.queue.put({"kind": "git", "data": core.git_info_many(git_paths)})
+                # Watch-triggered rescans reuse recent git results (3 s TTL).
+                self.queue.put({
+                    "kind": "git",
+                    "data": core.git_info_many(git_paths, 0.0 if fresh else 3.0),
+                })
         except Exception as exc:  # keep the UI alive on bad session files
             self.queue.put({"kind": "error", "error": str(exc)})
 
@@ -695,13 +702,9 @@ class PiWorkspaces(RowsMixin, tk.Tk):
 
     def _stats_worker(self) -> None:
         try:
-            data = core.pi_process_stats()
+            data, active = core.pi_runtime()
         except Exception:
-            data = None
-        try:
-            active = core.pi_active_sessions()
-        except Exception:
-            active = None
+            data, active = None, None
         self.queue.put({"kind": "stats", "data": data, "active": active})
 
     def _on_active_sessions(self, paths) -> None:
@@ -1355,7 +1358,7 @@ class PiWorkspaces(RowsMixin, tk.Tk):
         self._save_state(now=True)
         self.selected_key = key
         self._reveal_pending = True
-        self._scan()
+        self._scan(fresh=True)
 
     def _open_state_dir(self) -> None:
         try:

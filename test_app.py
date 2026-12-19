@@ -600,6 +600,14 @@ probe_session = core.Session(
 assert core.search_content("zebra", [probe_session]) == {str(probe): core.search_content("zebra", [probe_session])[str(probe)]}
 if core.git_path():
     assert core.git_diff(str(repo), "a.txt")["untracked"] is True
+    core.invalidate_git()
+    cached = core.git_info_many([str(repo)], max_age=60)
+    assert cached[core.norm_key(str(repo))].is_repo
+    core.invalidate_git(str(repo))
+    assert core.norm_key(str(repo)) not in core._GIT_CACHE
+stats_pair, active_keys = core.pi_runtime()
+assert isinstance(active_keys, set)
+assert core.pi_process_stats() == core.pi_runtime()[0]
 hits = core.search_content("zebra", [probe_session])
 assert "zebracorn" in hits[str(probe)], hits
 assert core.search_content("z", [probe_session]) == {}

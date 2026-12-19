@@ -45,47 +45,71 @@ def _parent_bg(widget, fallback: str = PANEL) -> str:
         return fallback
 
 
+_GRAD_CACHE: dict[tuple, tk.PhotoImage] = {}
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
 def _gradient_image(width: int, height: int, radius: float, start: str,
-                    end: str, outer: str) -> tk.PhotoImage:
-    """Diagonal gradient clipped to a rounded rect, corners blended to `outer`."""
-    image = tk.PhotoImage(width=width, height=height)
-    ca = tuple(int(start[i:i + 2], 16) for i in (1, 3, 5))
-    cb = tuple(int(end[i:i + 2], 16) for i in (1, 3, 5))
-    co = tuple(int(outer[i:i + 2], 16) for i in (1, 3, 5))
+                    end: str, outer: str, interp=None) -> tk.PhotoImage:
+    """Diagonal gradient clipped to a rounded rect, corners blended to `outer`.
+
+    Colors come from a 256-entry table (the quantisation is invisible) and
+    corner blending only runs in the corner rows, so this stays cheap enough
+    to build on first paint; identical buttons share the cached image.
+    """
+    key = (interp, width, height, round(radius, 2), start, end, outer)
+    cached = _GRAD_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ca, cb, co = _rgb(start), _rgb(end), _rgb(outer)
+    table = [
+        "#%02x%02x%02x" % (
+            int(ca[0] + (cb[0] - ca[0]) * i / 255 + 0.5),
+            int(ca[1] + (cb[1] - ca[1]) * i / 255 + 0.5),
+            int(ca[2] + (cb[2] - ca[2]) * i / 255 + 0.5),
+        )
+        for i in range(256)
+    ]
     span_x = max(1, width - 1)
     span_y = max(1, height - 1)
     rows = []
     for y in range(height):
-        row = []
-        # Rows in the middle of the shape need no corner math.
-        corner_row = y + 0.5 < radius or height - (y + 0.5) < radius
         ty = y / span_y
-        for x in range(width):
-            t = (x / span_x + ty) / 2
-            grad = (
-                ca[0] + (cb[0] - ca[0]) * t,
-                ca[1] + (cb[1] - ca[1]) * t,
-                ca[2] + (cb[2] - ca[2]) * t,
-            )
-            coverage = 1.0
-            if corner_row:
-                near_x = min(x + 0.5, width - (x + 0.5))
-                near_y = min(y + 0.5, height - (y + 0.5))
-                if near_x < radius and near_y < radius:
-                    dist = ((radius - near_x) ** 2 + (radius - near_y) ** 2) ** 0.5
-                    coverage = max(0.0, min(1.0, radius - dist + 0.5))
-            if coverage >= 1.0:
-                row.append("#%02x%02x%02x" % (
-                    int(round(grad[0])), int(round(grad[1])), int(round(grad[2]))
-                ))
-            elif coverage <= 0.0:
-                row.append("#%02x%02x%02x" % co)
-            else:
-                row.append("#%02x%02x%02x" % tuple(
-                    int(round(o + (g - o) * coverage)) for o, g in zip(co, grad)
-                ))
+        corner_row = y + 0.5 < radius or height - (y + 0.5) < radius
+        if not corner_row:
+            row = [table[int((x / span_x + ty) * 127.5)] for x in range(width)]
+        else:
+            row = []
+            for x in range(width):
+                hexc = table[int((x / span_x + ty) * 127.5)]
+                near_x = x + 0.5
+                if near_x > width - near_x:
+                    near_x = width - near_x
+                if near_x < radius:
+                    near_y = y + 0.5
+                    if near_y > height - near_y:
+                        near_y = height - near_y
+                    if near_y < radius:
+                        dist = ((radius - near_x) ** 2 + (radius - near_y) ** 2) ** 0.5
+                        coverage = radius - dist + 0.5
+                        if coverage < 1.0:
+                            if coverage <= 0.0:
+                                hexc = "#%02x%02x%02x" % co
+                            else:
+                                r, g, b = _rgb(hexc)
+                                hexc = "#%02x%02x%02x" % (
+                                    int(co[0] + (r - co[0]) * coverage + 0.5),
+                                    int(co[1] + (g - co[1]) * coverage + 0.5),
+                                    int(co[2] + (b - co[2]) * coverage + 0.5),
+                                )
+                row.append(hexc)
         rows.append("{" + " ".join(row) + "}")
+    image = tk.PhotoImage(width=width, height=height)
     image.put(" ".join(rows))
+    _GRAD_CACHE[key] = image
     return image
 
 
@@ -128,9 +152,10 @@ class Button(tk.Canvas):
                 mix(start, "#ffffff", 0.14), mix(end, "#ffffff", 0.14)
             )
             self._fill, self._hover = start, hover_pair[0]
+            # Hover art is built on first hover; most buttons never see one.
+            self._grad_spec = (width, height, radius, start, end, hover_pair, bg)
             self._images = {
-                False: _gradient_image(width, height, radius, start, end, bg),
-                True: _gradient_image(width, height, radius, hover_pair[0], hover_pair[1], bg),
+                False: _gradient_image(width, height, radius, start, end, bg, self.tk),
             }
             self._outline = ""
             self._image_id = self.create_image(0, 0, image=self._images[False], anchor="nw")
@@ -203,9 +228,14 @@ class Button(tk.Canvas):
             self.itemconfigure(self._shape_id, fill=PANEL, outline=BORDER)
         elif self._gradient:
             self.itemconfigure(self._shape_id, state="hidden")
-            self.itemconfigure(
-                self._image_id, image=self._images[active], state="normal"
-            )
+            image = self._images.get(active)
+            if image is None:
+                w, h, radius, start, end, hover_pair, bg = self._grad_spec
+                image = _gradient_image(
+                    w, h, radius, hover_pair[0], hover_pair[1], bg, self.tk
+                )
+                self._images[active] = image
+            self.itemconfigure(self._image_id, image=image, state="normal")
             ink = self._hover_text_color if active else self._text_color
         else:
             fill = self._hover if active else self._fill
@@ -704,21 +734,7 @@ def round_corners(panel: tk.Frame, radius: int = 16, fill: str = PANEL,
     labels = []
     for vertical in ("n", "s"):
         for horizontal in ("w", "e"):
-            image = tk.PhotoImage(width=radius, height=radius)
-            rows = []
-            for y in range(radius):
-                row = []
-                for x in range(radius):
-                    # Arc centers in corner-local coordinates.
-                    cx = radius if horizontal == "w" else 0
-                    cy = radius if vertical == "n" else 0
-                    dx = x + 0.5 - cx if horizontal == "w" else cx - (x + 0.5)
-                    dy = y + 0.5 - cy if vertical == "n" else cy - (y + 0.5)
-                    dist = (dx * dx + dy * dy) ** 0.5
-                    coverage = max(0.0, min(1.0, radius - dist + 0.5))
-                    row.append(_blend(outer, fill, coverage))
-                rows.append("{" + " ".join(row) + "}")
-            image.put(" ".join(rows))
+            image = _corner_image(radius, fill, outer, vertical, horizontal, panel.tk)
             label = tk.Label(
                 panel, image=image, bg=fill, bd=0, highlightthickness=0,
             )
@@ -733,5 +749,41 @@ def round_corners(panel: tk.Frame, radius: int = 16, fill: str = PANEL,
     panel._corner_labels = labels
 
 
+_CORNER_CACHE: dict[tuple, tk.PhotoImage] = {}
+_BLEND_CACHE: dict[tuple, str] = {}
+
+
+def _corner_image(radius: int, fill: str, outer: str,
+                  vertical: str, horizontal: str, interp=None) -> tk.PhotoImage:
+    """Rounded-corner overlay art, shared by panels with the same geometry."""
+    key = (interp, radius, fill, outer, vertical, horizontal)
+    cached = _CORNER_CACHE.get(key)
+    if cached is not None:
+        return cached
+    image = tk.PhotoImage(width=radius, height=radius)
+    rows = []
+    for y in range(radius):
+        row = []
+        for x in range(radius):
+            # Arc centers in corner-local coordinates.
+            cx = radius if horizontal == "w" else 0
+            cy = radius if vertical == "n" else 0
+            dx = x + 0.5 - cx if horizontal == "w" else cx - (x + 0.5)
+            dy = y + 0.5 - cy if vertical == "n" else cy - (y + 0.5)
+            dist = (dx * dx + dy * dy) ** 0.5
+            coverage = max(0.0, min(1.0, radius - dist + 0.5))
+            row.append(_blend(outer, fill, coverage))
+        rows.append("{" + " ".join(row) + "}")
+    image.put(" ".join(rows))
+    _CORNER_CACHE[key] = image
+    return image
+
+
 def _blend(outer: str, inner: str, amount: float) -> str:
-    return mix(outer, inner, amount)
+    """Mixed color cached on a 1/256 coverage grid."""
+    key = (outer, inner, int(amount * 255 + 0.5))
+    hit = _BLEND_CACHE.get(key)
+    if hit is None:
+        hit = mix(outer, inner, key[2] / 255)
+        _BLEND_CACHE[key] = hit
+    return hit

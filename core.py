@@ -1321,13 +1321,14 @@ def _command_line(k32, ntdll, handle) -> str:
     return buf.raw[offset:offset + text.Length].decode("utf-16-le", "replace")
 
 
-def _pi_process_stats_ctypes() -> tuple[int, float] | None:
+def _pi_runtime_ctypes():
     k32, psapi, ntdll = _process_api()
     snapshot = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
     if not snapshot or snapshot == ctypes.c_void_p(-1).value:
         return None
     count = 0
     total = 0
+    active: set[str] = set()
     entry = _PROCESSENTRY32W()
     entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
     try:
@@ -1341,7 +1342,9 @@ def _pi_process_stats_ctypes() -> tuple[int, float] | None:
                 )
                 if handle:
                     try:
-                        if "pi-coding-agent" in _command_line(k32, ntdll, handle):
+                        cmdline = _command_line(k32, ntdll, handle)
+                        if "pi-coding-agent" in cmdline:
+                            active.update(_sessions_from_cmdline(cmdline))
                             memory = _PROCESS_MEMORY_COUNTERS_EX()
                             memory.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS_EX)
                             if psapi.GetProcessMemoryInfo(
@@ -1354,10 +1357,10 @@ def _pi_process_stats_ctypes() -> tuple[int, float] | None:
             more = k32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         k32.CloseHandle(snapshot)
-    return count, total / (1024 * 1024)
+    return (count, total / (1024 * 1024)), active
 
 
-def _pi_process_stats_wmic() -> tuple[int, float] | None:
+def _pi_runtime_wmic():
     import csv
     import io
 
@@ -1366,7 +1369,8 @@ def _pi_process_stats_wmic() -> tuple[int, float] | None:
         return None
     try:
         proc = subprocess.run(
-            [wmic, "process", "where", "name='node.exe'", "get", "ProcessId,WorkingSetSize,CommandLine", "/format:csv"],
+            [wmic, "process", "where", "name='node.exe'",
+             "get", "ProcessId,WorkingSetSize,CommandLine", "/format:csv"],
             capture_output=True,
             text=True,
             timeout=8,
@@ -1376,18 +1380,20 @@ def _pi_process_stats_wmic() -> tuple[int, float] | None:
         )
         count = 0
         total = 0
+        active: set[str] = set()
         for row in csv.reader(io.StringIO(proc.stdout)):
             if len(row) < 4:
                 continue
             command, memory = row[1], row[3]
             if "pi-coding-agent" not in command:
                 continue
+            active.update(_sessions_from_cmdline(command))
             try:
                 total += int(memory)
                 count += 1
             except ValueError:
                 continue
-        return count, total / (1024 * 1024)
+        return (count, total / (1024 * 1024)), active
     except Exception:
         return None
 
@@ -1399,13 +1405,14 @@ def _cmdline_is_pi(parts: list[str]) -> bool:
     return any(part and Path(part).name == "pi" for part in parts)
 
 
-def _pi_process_stats_proc() -> tuple[int, float] | None:
+def _pi_runtime_proc():
     """Linux: read /proc directly, which is much cheaper than spawning ps."""
     root = Path("/proc")
     if not root.is_dir():
         return None
     count = 0
     total = 0
+    active: set[str] = set()
     for entry in root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -1422,6 +1429,7 @@ def _pi_process_stats_proc() -> tuple[int, float] | None:
         parts = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
         if not _cmdline_is_pi(parts):
             continue
+        active.update(_sessions_from_cmdline(" ".join(parts)))
         try:
             for line in (entry / "status").read_text(
                 encoding="utf-8", errors="replace"
@@ -1432,10 +1440,10 @@ def _pi_process_stats_proc() -> tuple[int, float] | None:
                     break
         except (OSError, ValueError, IndexError):
             continue
-    return count, total / (1024 * 1024)
+    return (count, total / (1024 * 1024)), active
 
 
-def _pi_process_stats_ps() -> tuple[int, float] | None:
+def _pi_runtime_ps():
     ps = shutil.which("ps")
     if not ps:
         return None
@@ -1452,31 +1460,45 @@ def _pi_process_stats_ps() -> tuple[int, float] | None:
         return None
     count = 0
     total = 0
+    active: set[str] = set()
     for line in proc.stdout.splitlines():
         parts = line.strip().split(None, 1)
         if len(parts) != 2 or not _cmdline_is_pi(parts[1].split()[:3]):
             continue
+        active.update(_sessions_from_cmdline(parts[1]))
         try:
             total += int(parts[0])
             count += 1
         except ValueError:
             continue
-    return count, total / 1024
+    return (count, total / 1024), active
+
+
+def pi_runtime():
+    """Running pi processes, their memory and open sessions in one process walk."""
+    data = None
+    if IS_WIN:
+        try:
+            data = _pi_runtime_ctypes()
+        except Exception:
+            data = None
+        if data is None:
+            try:
+                data = _pi_runtime_wmic()
+            except Exception:
+                data = None
+        return data if data is not None else (None, set())
+    if sys.platform.startswith("linux"):
+        data = _pi_runtime_proc()
+        if data is not None:
+            return data
+    data = _pi_runtime_ps()
+    return data if data is not None else (None, set())
 
 
 def pi_process_stats() -> tuple[int, float] | None:
     """Running pi processes and their resident memory."""
-    if IS_WIN:
-        try:
-            stats = _pi_process_stats_ctypes()
-        except Exception:
-            stats = None
-        return stats if stats is not None else _pi_process_stats_wmic()
-    if sys.platform.startswith("linux"):
-        stats = _pi_process_stats_proc()
-        if stats is not None:
-            return stats
-    return _pi_process_stats_ps()
+    return pi_runtime()[0]
 
 
 # ------------------------------------------------------------------ git
@@ -1541,12 +1563,36 @@ def git_info(path: str) -> GitInfo:
     return info
 
 
-def git_info_many(paths) -> dict[str, GitInfo]:
+_GIT_CACHE: dict[str, tuple[float, GitInfo]] = {}
+
+
+def git_info_many(paths, max_age: float = 0.0) -> dict[str, GitInfo]:
+    """Git status for several paths; `max_age` reuses recent results.
+
+    Watch-triggered rescans fire every few seconds while pi writes a session,
+    and spawning `git status` per workspace each time is pure overhead.
+    """
+    now = time.time()
     result: dict[str, GitInfo] = {}
     for path in paths:
-        if path:
-            result[norm_key(path)] = git_info(path)
+        if not path:
+            continue
+        key = norm_key(path)
+        cached = _GIT_CACHE.get(key)
+        if cached is not None and max_age > 0 and now - cached[0] <= max_age:
+            result[key] = cached[1]
+            continue
+        info = git_info(path)
+        _GIT_CACHE[key] = (now, info)
+        result[key] = info
     return result
+
+
+def invalidate_git(path: str | None = None) -> None:
+    if path is None:
+        _GIT_CACHE.clear()
+    else:
+        _GIT_CACHE.pop(norm_key(path), None)
 
 
 def parse_git_branch_line(head: str) -> tuple[str, int, int, bool]:
@@ -2004,111 +2050,9 @@ def _sessions_from_cmdline(cmdline: str) -> list[str]:
     return paths
 
 
-def _active_sessions_ctypes() -> set[str] | None:
-    k32, _psapi, ntdll = _process_api()
-    snapshot = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
-    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
-        return None
-    found: set[str] = set()
-    entry = _PROCESSENTRY32W()
-    entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
-    try:
-        more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
-        while more:
-            if entry.szExeFile.lower() == "node.exe":
-                handle = k32.OpenProcess(
-                    _PROCESS_QUERY_LIMITED_INFORMATION, False, entry.th32ProcessID
-                )
-                if handle:
-                    try:
-                        cmdline = _command_line(k32, ntdll, handle)
-                        if "pi-coding-agent" in cmdline:
-                            found.update(_sessions_from_cmdline(cmdline))
-                    finally:
-                        k32.CloseHandle(handle)
-            more = k32.Process32NextW(snapshot, ctypes.byref(entry))
-    finally:
-        k32.CloseHandle(snapshot)
-    return found
-
-
-def _active_sessions_proc() -> set[str] | None:
-    root = Path("/proc")
-    if not root.is_dir():
-        return None
-    found: set[str] = set()
-    for entry in root.iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            exe = Path(os.readlink(entry / "exe")).name
-        except OSError:
-            continue
-        if exe not in ("node", "nodejs", "pi"):
-            continue
-        try:
-            raw = (entry / "cmdline").read_bytes()
-        except OSError:
-            continue
-        parts = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
-        if _cmdline_is_pi(parts):
-            found.update(_sessions_from_cmdline(" ".join(parts)))
-    return found
-
-
-def _active_sessions_ps() -> set[str] | None:
-    ps = shutil.which("ps")
-    if not ps:
-        return None
-    try:
-        proc = subprocess.run(
-            [ps, "-axo", "args="], capture_output=True, text=True, timeout=8,
-            encoding="utf-8", errors="replace",
-        )
-    except Exception:
-        return None
-    found: set[str] = set()
-    for line in proc.stdout.splitlines():
-        if "pi" not in line:
-            continue
-        found.update(_sessions_from_cmdline(line))
-    return found
-
-
 def pi_active_sessions() -> set[str]:
     """Session keys currently held open by a running pi process."""
-    if IS_WIN:
-        try:
-            found = _active_sessions_ctypes()
-        except Exception:
-            found = None
-        if found is None:
-            import csv
-            import io
-
-            wmic = shutil.which("wmic")
-            found = set()
-            if wmic:
-                try:
-                    proc = subprocess.run(
-                        [wmic, "process", "where", "name='node.exe'",
-                         "get", "CommandLine", "/format:csv"],
-                        capture_output=True, text=True, timeout=8,
-                        creationflags=CREATE_NO_WINDOW, encoding="utf-8",
-                        errors="replace",
-                    )
-                    for row in csv.reader(io.StringIO(proc.stdout)):
-                        joined = " ".join(row)
-                        if "pi-coding-agent" in joined:
-                            found.update(_sessions_from_cmdline(joined))
-                except Exception:
-                    pass
-        return found
-    if sys.platform.startswith("linux"):
-        found = _active_sessions_proc()
-        if found is not None:
-            return found
-    return _active_sessions_ps() or set()
+    return pi_runtime()[1]
 
 
 def selftest() -> None:
