@@ -1,0 +1,8 @@
+# frps on the VPS. Run: ./frps -c frps.toml
+bindPort = 7000
+
+auth.method = "token"
+auth.token = "CHANGE_ME_STRONG_TOKEN"
+
+# Plain HTTP vhost port; Caddy on :443 proxies to it.
+vhostHTTPPort = 8080

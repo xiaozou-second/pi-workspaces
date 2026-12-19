@@ -1,0 +1,4 @@
+# Caddy on the VPS: automatic HTTPS for the frp HTTP vhost.
+pi.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

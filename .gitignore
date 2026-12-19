@@ -13,3 +13,9 @@ Thumbs.db
 state.json
 sessions-cache.json
 error.log
+
+# android build output
+android/build/
+android/debug.keystore
+android/pi-remote.apk
+*.idsig

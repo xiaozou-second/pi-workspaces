@@ -1,0 +1,13 @@
+# frpc on the computer running Pi Workspaces. Run: ./frpc -c frpc.toml
+serverAddr = "YOUR_VPS_IP"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "CHANGE_ME_STRONG_TOKEN"
+
+[[proxies]]
+name = "pi-workspaces"
+type = "http"
+localIP = "127.0.0.1"
+localPort = 8765
+customDomains = ["pi.example.com"]
