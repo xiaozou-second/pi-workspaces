@@ -957,6 +957,9 @@ def _terminal_argv(term: str, workdir: str, title: str, command: list[str],
     if exe == "kitty":
         return [term, "--directory", workdir, "-T", title, *command]
     if exe == "ghostty":
+        if mode == "tab":
+            # D-Bus activation: opens a tab in the running ghostty window (com.mitchellh.ghostty)
+            return [term, "+new-tab", f"--working-directory={workdir}", f"--title={title}", "-e", *command]
         return [term, f"--working-directory={workdir}", f"--title={title}", "-e", *command]
     if exe == "alacritty":
         return [term, "--working-directory", workdir, "--title", title, "-e", *command]
