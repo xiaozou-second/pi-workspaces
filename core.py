@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 from ctypes import wintypes
@@ -1040,6 +1041,29 @@ def build_wt_args(workdir: str, session_path: str | None, mode: str = "tab", nam
     return args
 
 
+def _focus_ghostty_window(title: str) -> None:
+    """Bring the ghostty window whose caption matches title to the front (KDE Wayland)."""
+    kdotool = shutil.which("kdotool")
+    if not kdotool:
+        return
+    for _ in range(12):
+        time.sleep(0.2)
+        try:
+            found = subprocess.run([kdotool, "search", "--class", "ghostty"],
+                                   capture_output=True, text=True, timeout=3)
+        except Exception:
+            return
+        for wid in found.stdout.split():
+            try:
+                name = subprocess.run([kdotool, "getwindowname", wid],
+                                      capture_output=True, text=True, timeout=3).stdout.strip()
+            except Exception:
+                continue
+            if name == title:
+                subprocess.run([kdotool, "windowactivate", wid], capture_output=True, timeout=3)
+                return
+
+
 def launch(workdir: str, session_path: str | None = None, mode: str = "tab", name: str | None = None) -> int:
     path = Path(workdir)
     if not path.exists():
@@ -1060,6 +1084,9 @@ def launch(workdir: str, session_path: str | None = None, mode: str = "tab", nam
         start_new_session=not IS_WIN,
         **quiet,
     )
+    if not IS_WIN and mode == "tab" and terminal_kind(terminal_path() or "") == "ghostty":
+        title = f"Pi · {path.name or path}"
+        threading.Thread(target=_focus_ghostty_window, args=(title,), daemon=True).start()
     return proc.pid
 
 
