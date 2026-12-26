@@ -778,6 +778,7 @@ TERMINALS = (
     "tilix",
     "mate-terminal",
     "kitty",
+    "ghostty",
     "alacritty",
     "wezterm",
     "xterm",
@@ -821,6 +822,21 @@ def _gsettings_default_terminal() -> str | None:
     return _existing_tool(proc.stdout.strip().strip("'"))
 
 
+def _desktop_exec(name: str) -> str | None:
+    """Resolve a desktop-file id (e.g. com.mitchellh.ghostty) to its Exec binary."""
+    if not name:
+        return None
+    for base in (Path.home() / ".local/share/applications", Path("/usr/share/applications")):
+        desktop = base / f"{name}.desktop"
+        if not desktop.is_file():
+            continue
+        for line in desktop.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("Exec="):
+                parts = shlex.split(line[5:].strip())
+                return parts[0] if parts else None
+    return None
+
+
 def _kde_default_terminal() -> str | None:
     for tool in ("kreadconfig6", "kreadconfig5"):
         reader = shutil.which(tool)
@@ -834,7 +850,8 @@ def _kde_default_terminal() -> str | None:
         except Exception:
             continue
         if proc.returncode == 0:
-            found = _existing_tool(proc.stdout.strip())
+            raw = proc.stdout.strip()
+            found = _existing_tool(raw) or _existing_tool(_desktop_exec(raw))
             if found:
                 return found
     return None
@@ -939,6 +956,8 @@ def _terminal_argv(term: str, workdir: str, title: str, command: list[str],
                 f"--working-directory={workdir}", f"--title={title}", "-x", *command]
     if exe == "kitty":
         return [term, "--directory", workdir, "-T", title, *command]
+    if exe == "ghostty":
+        return [term, f"--working-directory={workdir}", f"--title={title}", "-e", *command]
     if exe == "alacritty":
         return [term, "--working-directory", workdir, "--title", title, "-e", *command]
     if exe == "wezterm":
